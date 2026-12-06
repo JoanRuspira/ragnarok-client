@@ -81,6 +81,7 @@ struct EffectSegmentState {
 
 constexpr int kRagEffectStealthField = 784; // Hold the Line's server skill units.
 constexpr int kRagEffectBloodsportMist = 871; // EF_CIRCLEPOWER5
+constexpr int kRagEffectFrostbiteFinish = 2271;
 constexpr int kRagEffectPortal = 50001;
 constexpr int kRagEffectReadyPortal = 50002;
 constexpr int kRagEffectWarpZone = 50003;
@@ -113,6 +114,15 @@ constexpr int kRagEffectSphereSlotFirst = 50084;
 constexpr int kRagEffectSphereSlotLast = 50087;
 constexpr int kRagEffectMagicCell = 50106;
 constexpr int kRagEffectLeaderOfThePack = 50301;
+constexpr int kRagEffectBlind = 50313;
+constexpr int kRagEffectRollingCutterCast = 50314;
+constexpr int kRagEffectRollingCutterCountFirst = 50315;
+constexpr int kRagEffectRollingCutterCountLast = 50324;
+
+constexpr bool IsRollingCutterCountEffect(int effectId)
+{
+    return effectId >= kRagEffectRollingCutterCountFirst && effectId <= kRagEffectRollingCutterCountLast;
+}
 
 class CRagEffect;
 
@@ -231,7 +241,7 @@ public:
     void FollowCastingTarget(u32 targetGid) { m_castingTargetGid = targetGid; }
     // Scheduling offset, added to this effect's configured delay_ms.
     void SetStartDelayMs(u32 milliseconds);
-    void ScheduleStrImpact(int impactFrame, u32 impactDelayMs, u32 hitIntervalMs);
+    std::optional<u32> ScheduleStrImpact(int impactFrame, u32 impactDelayMs, u32 hitIntervalMs);
     void SuppressPresentationSound();
     void Cancel();
     void RefreshBloodsportMist();

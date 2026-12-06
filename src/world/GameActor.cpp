@@ -95,10 +95,6 @@ constexpr int kJobPreWarpPortal = 0x81;
 constexpr u32 kRemoteMoveStallLogThresholdMs = 250;
 constexpr u32 kRuwachRelaunchTicks = 200;
 constexpr int kEffectStateRuwachMask = 0x2000;
-constexpr int kEffectStateHidingMask = 0x0004;
-constexpr int kEffectStateSpecialHidingMask = 0x0040;
-constexpr int kEffectStateBurrowMask = 0x0002;
-constexpr u32 kHideFadeDurationMs = 180;
 
 struct MoveStallTraceState {
     float lastPosX = 0.0f;
@@ -115,13 +111,13 @@ constexpr float kDefaultMotionDelay = 4.0f;
 constexpr float kDefaultMotionSpeedFactor = 1.0f;
 constexpr float kMinimumMotionDelay = 1.0f / kActDelayUnitMs;
 constexpr float kAttackMotionFactor = 0.0023148148f;
-constexpr int kMoveStateId = 1;
 constexpr int kAttackStateId = kGameActorAttackStateId;
 constexpr int kDeathStateId = kGameActorDeathStateId;
 constexpr int kSecondAttackStateId = 9;
 constexpr int kHitReactionStateId = 4;
 constexpr u32 kInstrumentPerformanceDurationMs = 10'000;
 constexpr int kInstrumentPerformanceAction = 96;
+constexpr u32 kRollingCutterSpinStepMs = 25;
 
 struct SongStatusEffect {
     int statusType;
@@ -492,7 +488,7 @@ bool QueueActorHitWave(CGameActor& actor, const char* eventName)
     return true;
 }
 
-CGameActor* ResolveActorByGidForCastRetarget(u32 gid)
+CGameActor* ResolveRuntimeActorByGid(u32 gid)
 {
     CGameMode* gameMode = g_modeMgr.GetCurrentGameMode();
     if (!gameMode || !gameMode->m_world) {
@@ -712,9 +708,6 @@ void ApplyQueuedHitReaction(CGameActor& actor, const WBA& hitInfo)
         }
     }
 
-    actor.m_damageDestX = hitInfo.damageDestX;
-    actor.m_damageDestZ = hitInfo.damageDestZ;
-
     if (hitInfo.message == 94) {
         actor.SendMsg(nullptr, 95, 0, 0, 0);
         return;
@@ -743,13 +736,12 @@ void ApplyQueuedHitReaction(CGameActor& actor, const WBA& hitInfo)
         return;
     }
 
-    if (hitInfo.damage != 0 && hitInfo.damageKind != 0) {
+    if (hitInfo.showDamageNumber && hitInfo.damage != 0 && hitInfo.damageKind != 0) {
         actor.SendMsg(sourceActor,
             88,
             hitInfo.damage,
             static_cast<int>(hitInfo.damageColor),
             hitInfo.damageKind);
-
         if (hitInfo.message == 93) {
             actor.SendMsg(nullptr, 92, 0, 0, 0);
         }
@@ -763,6 +755,10 @@ void ApplyQueuedHitReaction(CGameActor& actor, const WBA& hitInfo)
             return effect && effect->IsDevotionLinkTo(&actor);
         })) {
         if (actor.m_stateId == kGameActorInstrumentPerformanceStateId) actor.SetState(0);
+        return;
+    }
+
+    if (!hitInfo.causesFlinch) {
         return;
     }
 
@@ -946,6 +942,17 @@ float TileToWorldCoordZ(const CWorld* world, int tileY)
     const int height = world && world->m_attr ? world->m_attr->m_height : (world && world->m_ground ? world->m_ground->m_height : 0);
     const float zoom = world && world->m_attr ? static_cast<float>(world->m_attr->m_zoom) : (world && world->m_ground ? world->m_ground->m_zoom : 5.0f);
     return (static_cast<float>(tileY) - static_cast<float>(height) * 0.5f) * zoom + zoom * 0.5f;
+}
+
+bool IsWithinActorCellRange(const vector3d& source, const vector3d& target, int range)
+{
+    const C3dAttr* attr = g_world.m_attr;
+    const float cellSize = attr && attr->m_zoom > 0 ? static_cast<float>(attr->m_zoom) : 5.0f;
+    const float originX = TileToWorldCoordX(&g_world, 0) - cellSize * 0.5f;
+    const float originZ = TileToWorldCoordZ(&g_world, 0) - cellSize * 0.5f;
+    const float dx = std::floor((source.x - originX) / cellSize) - std::floor((target.x - originX) / cellSize);
+    const float dz = std::floor((source.z - originZ) / cellSize) - std::floor((target.z - originZ) / cellSize);
+    return (std::max)(std::abs(dx), std::abs(dz)) <= range;
 }
 
 int ResolveDirFromStepDelta(int dx, int dy)
@@ -4780,7 +4787,8 @@ CRagEffect* CAbleToMakeEffect::LaunchEffect(int effectId, vector3d deltaPos, flo
     const bool freezeStatusEffect = (effectId == kRagEffectFrozenWater || effectId == kRagEffectFrozenCast
         || effectId == kRagEffectFrostbite)
         && actor && actor->IsFreezeStatusActive();
-    if (effectId == kRagEffectMilleniumShields || effectId == kRagEffectMagicCell
+    if (effectId == kRagEffectMilleniumShields || effectId == kRagEffectMagicCell || effectId == kRagEffectBlind
+        || IsRollingCutterCountEffect(effectId)
         || (effectId >= kRagEffectSphereSlotFirst && effectId <= kRagEffectSphereSlotLast)
         || freezeStatusEffect) {
         // Status refreshes and frame updates keep one continuous aura.
@@ -4944,8 +4952,6 @@ CGameActor::CGameActor()
     , m_healthState(0)
     , m_pkState(0)
     , m_isSitting(0)
-    , m_damageDestX(0.0f)
-    , m_damageDestZ(0.0f)
     , m_effectLaunchCnt(3600)
     , m_vanishTime(0)
     , m_hideFadeStartTick(0)
@@ -5069,8 +5075,10 @@ bool CGameActor::BeginSkillPresentation(int skillId, const std::string& name, u3
     }
     m_lastPresentedSkillId = skillId;
     m_lastSkillPresentationTick = now;
-    // Automatic Rend attacks and Camouflage omit the overhead skill name.
-    if (skillId != kSkillIdRend && skillId != kSkillIdCamouflage && !name.empty()) {
+    if (skillId == kSkillIdHiding) {
+        m_skillNameText.clear();
+        m_skillNameUntilTick = 0;
+    } else if (skillId != kSkillIdRend && skillId != kSkillIdCamouflage && !name.empty()) {
         m_skillNameText = shout.empty() ? name : shout;
         if (shout.empty()) {
             while (!m_skillNameText.empty() && m_skillNameText.back() == '!') {
@@ -5085,12 +5093,17 @@ bool CGameActor::BeginSkillPresentation(int skillId, const std::string& name, u3
 
 bool CGameActor::HasActiveSkillName(u32 now) const
 {
-    return !m_skillNameText.empty() && static_cast<s32>(m_skillNameUntilTick - now) > 0;
+    return !IsHiding() && !m_skillNameText.empty() && static_cast<s32>(m_skillNameUntilTick - now) > 0;
 }
 
 bool CGameActor::IsFreezeStatusActive() const
 {
     return m_bodyState == kActorBodyStateFreeze && m_stateId != kDeathStateId;
+}
+
+bool CGameActor::IsBlindStatusActive() const
+{
+    return (m_healthState & kActorHealthStateBlindMask) != 0 && m_stateId != kDeathStateId;
 }
 
 bool CGameActor::IsMagicCellStatusActive() const
@@ -5299,12 +5312,67 @@ int CGameActor::GetSpherePresentationEffectId(int sphereIndex) const
     return elements[m_elementalSphereCastLevel == 5 ? sphereIndex : m_elementalSphereCastLevel - 1];
 }
 
+void CGameActor::BeginRollingCutterCast()
+{
+    // The legacy server turns the old status off before applying the new stack.
+    m_rollingCutterCountBeforeCast = m_rollingCutterCount;
+}
+
+void CGameActor::CancelRollingCutterCast()
+{
+    m_rollingCutterCountBeforeCast = 0;
+    m_rollingCutterSpinStartTick.reset();
+}
+
+void CGameActor::FinishRollingCutterCast()
+{
+    CancelRollingCutterCast();
+    m_rollingCutterSpinStartTick = timeGetTime();
+    RemoveEffectById(kRagEffectRollingCutterCast);
+    LaunchEffect(kRagEffectRollingCutterCast);
+}
+
+int CGameActor::GetRollingCutterSpinStep(u32 now) const
+{
+    if (!m_rollingCutterSpinStartTick || m_isMoving || m_stateId == kDeathStateId || IsStatusAnimationFrozen()) {
+        return 0;
+    }
+    const u32 step = (now - *m_rollingCutterSpinStartTick) / kRollingCutterSpinStepMs;
+    return step < 8 ? static_cast<int>(step) : 0;
+}
+
+void CGameActor::SetRollingCutterStatus(bool active, int count)
+{
+    constexpr int maxCount = kRagEffectRollingCutterCountLast - kRagEffectRollingCutterCountFirst + 1;
+    const int oldCount = m_rollingCutterCount;
+    if (active && m_stateId != kDeathStateId) {
+        const int previousCount = std::exchange(m_rollingCutterCountBeforeCast, 0);
+        const int inferredCount = (std::max)(oldCount, previousCount + 1);
+        m_rollingCutterCount = (std::min)(count > 0 ? count : inferredCount, maxCount);
+    } else {
+        m_rollingCutterCount = 0;
+    }
+    if (oldCount > 0 && oldCount != m_rollingCutterCount) {
+        RemoveEffectById(kRagEffectRollingCutterCountFirst + oldCount - 1);
+    }
+}
+
 void CGameActor::ProcessStatusEffects()
 {
+    if (m_rollingCutterCount > 0) {
+        LaunchEffect(kRagEffectRollingCutterCountFirst + m_rollingCutterCount - 1);
+    }
+
     if (IsMagicCellStatusActive() && g_session.m_isEffectOn) {
         LaunchEffect(kRagEffectMagicCell);
     } else {
         RemoveEffectById(kRagEffectMagicCell);
+    }
+
+    if (IsBlindStatusActive() && g_session.m_isEffectOn) {
+        LaunchEffect(kRagEffectBlind);
+    } else {
+        RemoveEffectById(kRagEffectBlind);
     }
 
     for (int sphereIndex = 0; sphereIndex < static_cast<int>(m_sphereStatusActive.size()); ++sphereIndex) {
@@ -5379,13 +5447,11 @@ u8 CGameActor::ProcessState() {
     ProcessWillBeAttacked();
 
     if (m_hideFadeEndTick != 0 && timeGetTime() >= m_hideFadeEndTick) {
-        const bool hiding = (m_effectState & kEffectStateHidingMask) != 0;
-        const bool specialHiding = (m_effectState & kEffectStateSpecialHidingMask) != 0;
-        const bool burrow = (m_effectState & kEffectStateBurrowMask) != 0;
         CancelHideFade();
-        m_isVisibleBody = (!(hiding || specialHiding || burrow)) ? 1 : 0;
-        m_isVisible = (!(hiding || specialHiding)) ? 1 : 0;
-        m_shadowOn = (!(hiding || specialHiding || burrow)) ? 1 : 0;
+        const bool visible = (m_effectState & kEffectStateHiddenMask) == 0;
+        m_isVisibleBody = visible;
+        m_isVisible = visible;
+        m_shadowOn = visible;
     }
 
     if (m_isMoving) {
@@ -5481,7 +5547,7 @@ u8 CGameActor::ProcessState() {
             ProcessMotion();
         }
         break;
-    case kMoveStateId:
+    case kGameActorWalkStateId:
         if (!m_isMoving) {
             SetState(0);
         } else {
@@ -5509,7 +5575,13 @@ u8 CGameActor::ProcessState() {
             m_isMotionFreezed = 0;
         }
         ProcessMotion();
-        if (m_isMotionFinished && m_freezeEndTick == 0) {
+        auto& repeat = m_repeatedSkillAttack;
+        const bool repeating = repeat.phase == RepeatedSkillAttackMotion::Phase::Playing;
+        const bool swingFinished = repeating ? timeGetTime() - m_stateStartTick >= repeat.swingMs : m_isMotionFinished != 0;
+        if (swingFinished && m_freezeEndTick == 0) {
+            if (repeating) {
+                repeat.phase = RepeatedSkillAttackMotion::Phase::Ready;
+            }
             SetState(0);
         }
         break;
@@ -5543,7 +5615,7 @@ u8 CGameActor::ProcessState() {
             const u32 nCx = timeGetTime() - m_stateStartTick;
             const int slice = static_cast<int>(static_cast<double>(nCx) * (1.0 / 24.0));
             if (slice % 34 == 0) {
-                if (CGameActor* target = ResolveActorByGidForCastRetarget(m_targetGid)) {
+                if (CGameActor* target = ResolveRuntimeActorByGid(m_targetGid)) {
                     const float dx = target->m_pos.x - m_pos.x;
                     const float dz = target->m_pos.z - m_pos.z;
                     // Self-targeted casts have no facing direction to resolve.
@@ -5591,13 +5663,7 @@ u8 CGameActor::ProcessState() {
         const int frames = m_actRes ? (std::max)(1, m_actRes->GetMotionCount(m_curAction)) : 1;
         const float reactionDurationMs = (std::max)(1.0f,
             static_cast<float>(frames) * m_motionSpeed * kActDelayUnitMs);
-        const float ratio = (std::min)(1.0f, static_cast<float>(elapsedMs) / reactionDurationMs);
-        m_pos.x = m_moveStartPos.x + (m_moveEndPos.x - m_moveStartPos.x) * ratio;
-        m_pos.z = m_moveStartPos.z + (m_moveEndPos.z - m_moveStartPos.z) * ratio;
-
         if (m_isMotionFinished || static_cast<float>(elapsedMs) >= reactionDurationMs) {
-            m_pos.x = m_moveEndPos.x;
-            m_pos.z = m_moveEndPos.z;
             m_targetGid = 0;
             m_attackMotion = -1.0f;
             if (m_willBeDead != 0 && m_willBeAttackedList.empty()) {
@@ -5612,6 +5678,7 @@ u8 CGameActor::ProcessState() {
         break;
     }
 
+    AdvanceRepeatedSkillAttackMotion();
     ProcessQueuedHitWave(*this);
 
     return 1;
@@ -5780,18 +5847,36 @@ void CGameActor::SendMsg(CGameObject* src, int msg, msgparam_t par1, msgparam_t 
     }
 }
 
+void CGameActor::StopWalking()
+{
+    if (!m_isMoving) {
+        return;
+    }
+
+    m_isMoving = 0;
+    m_path.Reset();
+    m_moveStartPos = m_pos;
+    m_moveEndPos = m_pos;
+    m_moveStartTime = 0;
+    m_moveEndTime = 0;
+    if (CGameMode* mode = g_modeMgr.GetCurrentGameMode()) {
+        mode->OnActorWalkInterrupted(*this);
+    }
+}
+
 void CGameActor::SetState(int state) {
-    if (state == kMoveStateId && m_stateId == kMoveStateId && m_baseAction == 8 && m_isMoving) {
+    if (state == kGameActorWalkStateId && m_repeatedSkillAttack.remaining > 0) {
+        m_repeatedSkillAttack.phase = RepeatedSkillAttackMotion::Phase::Walking;
+    }
+    if (state == kGameActorWalkStateId && m_stateId == kGameActorWalkStateId && m_baseAction == 8 && m_isMoving) {
         // A path extension continues the current stride and sound event cursor.
         return;
     }
-    if (m_stateId == kHitReactionStateId) {
-        m_pos.x = m_damageDestX;
-        m_pos.z = m_damageDestZ;
-    }
-
     if (state == kHitReactionStateId && (m_isForceState || m_isForceState2 || m_isForceState3)) {
         return;
+    }
+    if (state == kHitReactionStateId || state == kDeathStateId) {
+        m_repeatedSkillAttack = {};
     }
 
     switch (state) {
@@ -5801,7 +5886,7 @@ void CGameActor::SetState(int state) {
         SetAction(0, 4, 0);
         m_isMotionFinished = m_isPc != 0;
         break;
-    case kMoveStateId:
+    case kGameActorWalkStateId:
         m_attackMotion = -1.0f;
         m_isMotionFinished = 0;
         m_isMotionFreezed = 0;
@@ -5888,12 +5973,7 @@ void CGameActor::SetState(int state) {
         m_isMotionFreezed = 1;
         break;
     case kHitReactionStateId:
-        m_isMoving = 0;
-        m_path.Reset();
-        m_moveStartPos = m_pos;
-        m_moveEndPos = m_pos;
-        m_moveEndPos.x = m_damageDestX;
-        m_moveEndPos.z = m_damageDestZ;
+        StopWalking();
         m_targetGid = 0;
         m_isMotionFinished = 0;
         m_isMotionFreezed = 0;
@@ -5906,6 +5986,9 @@ void CGameActor::SetState(int state) {
         SetBloodsportStatus(false, 0);
         SetMilleniumShieldsStatus(false, 0);
         SetEnergyCoatStatus(false, 0);
+        CancelRollingCutterCast();
+        SetRollingCutterStatus(false);
+        RemoveEffectById(kRagEffectRollingCutterCast);
         m_camouflageStatusActive = false;
         m_songStatuses = {};
         for (int sphereIndex = 0; sphereIndex < static_cast<int>(m_sphereStatusActive.size()); ++sphereIndex) {
@@ -5927,6 +6010,7 @@ void CGameActor::SetState(int state) {
         return;
     }
 
+    m_rollingCutterSpinStartTick.reset();
     m_skillMotionPoseDurationMs = 0;
     m_curAction = m_baseAction + Get8Dir(m_roty);
     if (state == kHitReactionStateId) {
@@ -5974,6 +6058,153 @@ void CGameActor::SetState(int state) {
             dynamic_cast<CPc*>(this) ? dynamic_cast<CPc*>(this)->m_shield : -1,
             m_isPc);
     }
+}
+
+void CGameActor::StartRepeatedSkillAttackMotion(u16 skillId, u32 targetGid, const vector3d& targetPos, int count,
+    int resumeRange, bool requiresRange, SkillAttackMotionTiming timing)
+{
+    if (m_stateId == kDeathStateId || m_isTrickDead || count <= 0) {
+        return;
+    }
+
+    // Simultaneous shots still need separate visible swings.
+    if (timing.startTicks.size() != static_cast<size_t>(count)
+        || std::adjacent_find(timing.startTicks.begin(), timing.startTicks.end(), [](u32 first, u32 next) {
+            return static_cast<s32>(next - first) <= 0;
+        }) != timing.startTicks.end()) {
+        timing.startTicks.resize(static_cast<size_t>(count));
+        u32 tick = timeGetTime();
+        for (u32& startTick : timing.startTicks) {
+            startTick = tick;
+            tick += timing.intervalMs;
+        }
+    }
+
+    auto& repeat = m_repeatedSkillAttack;
+    repeat = {};
+    repeat.skillId = skillId;
+    repeat.targetGid = targetGid;
+    repeat.targetPos = targetPos;
+    repeat.remaining = count;
+    repeat.resumeRange = resumeRange;
+    repeat.requiresRange = requiresRange;
+    repeat.timing = std::move(timing);
+    if (!m_isMoving && m_stateId != 0) {
+        SetState(0);
+    }
+    AdvanceRepeatedSkillAttackMotion();
+}
+
+void CGameActor::CancelRepeatedSkillAttackMotion()
+{
+    const bool playing = m_repeatedSkillAttack.phase == RepeatedSkillAttackMotion::Phase::Playing;
+    m_repeatedSkillAttack = {};
+    if (playing && (m_stateId == kAttackStateId || m_stateId == kSecondAttackStateId)) {
+        SetState(0);
+    }
+}
+
+bool CGameActor::YieldRepeatedSkillAttackMotion(u16 skillId)
+{
+    auto& repeat = m_repeatedSkillAttack;
+    if (repeat.remaining <= 0 || repeat.skillId != skillId) {
+        return false;
+    }
+    repeat.phase = RepeatedSkillAttackMotion::Phase::OtherAction;
+    return true;
+}
+
+void CGameActor::AdvanceRepeatedSkillAttackMotion()
+{
+    auto& repeat = m_repeatedSkillAttack;
+    if (repeat.remaining <= 0) {
+        return;
+    }
+    if (m_isMoving) {
+        repeat.phase = RepeatedSkillAttackMotion::Phase::Walking;
+    }
+    const u32 now = timeGetTime();
+    const auto& startTicks = repeat.timing.startTicks;
+    const u32 endTick = startTicks.back() + repeat.timing.intervalMs;
+    if (static_cast<s32>(now - endTick) >= 0) {
+        CancelRepeatedSkillAttackMotion();
+        return;
+    }
+
+    // Unseen swings still expire on their original shot schedule.
+    if (repeat.phase != RepeatedSkillAttackMotion::Phase::Playing) {
+        while (repeat.remaining > 1) {
+            const size_t nextSwing = startTicks.size() - repeat.remaining + 1;
+            if (static_cast<s32>(now - startTicks[nextSwing]) < 0) break;
+            --repeat.remaining;
+        }
+    }
+    if (m_isMoving || (repeat.phase == RepeatedSkillAttackMotion::Phase::OtherAction && m_stateId != 0)) {
+        return;
+    }
+
+    const bool playing = repeat.phase == RepeatedSkillAttackMotion::Phase::Playing
+        && (m_stateId == kAttackStateId || m_stateId == kSecondAttackStateId);
+    if (m_isSitting || m_isTrickDead || IsStatusAnimationFrozen() || m_bodyState == kActorBodyStateStun
+        || (m_stateId != 0 && !playing)) {
+        CancelRepeatedSkillAttackMotion();
+        return;
+    }
+    if (playing && !repeat.requiresRange) {
+        return;
+    }
+
+    const CGameActor* target = repeat.targetGid ? ResolveRuntimeActorByGid(repeat.targetGid) : nullptr;
+    if (target) {
+        repeat.targetPos = target->m_pos;
+    }
+    const float dx = repeat.targetPos.x - m_pos.x;
+    const float dz = repeat.targetPos.z - m_pos.z;
+    if (repeat.requiresRange) {
+        if (!target || !IsWithinActorCellRange(m_pos, repeat.targetPos, repeat.resumeRange)) {
+            if (playing) {
+                repeat.phase = RepeatedSkillAttackMotion::Phase::Ready;
+                SetState(0);
+            }
+            return;
+        }
+        if (playing) return;
+    } else if (repeat.phase == RepeatedSkillAttackMotion::Phase::Walking) {
+        const float cellSize = g_world.m_attr ? static_cast<float>(g_world.m_attr->m_zoom) : 5.0f;
+        const float range = cellSize * repeat.resumeRange;
+        if ((repeat.targetGid != 0 && !target) || dx * dx + dz * dz > range * range) {
+            CancelRepeatedSkillAttackMotion();
+            return;
+        }
+    }
+    const size_t swing = startTicks.size() - repeat.remaining;
+    const u32 scheduledTick = startTicks[swing];
+    if (static_cast<s32>(now - scheduledTick) < 0) {
+        return;
+    }
+    const u32 nextTick = swing + 1 < startTicks.size() ? startTicks[swing + 1] : endTick;
+    repeat.swingMs = nextTick - scheduledTick;
+    if (dx != 0.0f || dz != 0.0f) {
+        m_roty = NormalizeAngle360(std::atan2(dx, -dz) * (180.0f / 3.14159265f));
+    }
+
+    m_freezeEndTick = 0;
+    SetState(kAttackStateId);
+    m_stateStartTick = scheduledTick;
+    CActRes* actRes = ResolveRuntimeActorActRes(this);
+    if (m_isPc) {
+        if (CActRes* bodyActRes = ResolvePcTransientActRes(*this, m_baseAction)) {
+            actRes = bodyActRes;
+        }
+    }
+    const int action = actRes ? ResolveAvailableActionIndex(actRes, m_curAction) : m_curAction;
+    const int frames = actRes ? (std::max)(1, actRes->GetMotionCount(action)) : 1;
+    m_motionSpeed = (std::max)(kMinimumMotionDelay, static_cast<float>(repeat.swingMs) / (kActDelayUnitMs * frames));
+    if ((repeat.requiresRange || repeat.phase == RepeatedSkillAttackMotion::Phase::Walking) && actRes) {
+        m_oldMotion = ResolveMotionFrame(ResolveActorMotionProgress(*this, actRes, action), frames, true) - 1;
+    }
+    repeat.phase = RepeatedSkillAttackMotion::Phase::Playing;
+    ProcessMotion();
 }
 
 void CGameActor::PlaySkillMotion(int motionType, int durationMs, bool casting)
@@ -6102,6 +6333,11 @@ void CGameActor::ProcessWillBeAttacked()
         ApplyQueuedHitReaction(*this, *it);
         it = m_willBeAttackedList.erase(it);
     }
+
+    if (m_willBeDead == 1 && m_willBeAttackedList.empty()
+        && m_stateId != kHitReactionStateId && m_stateId != kDeathStateId) {
+        SetState(kDeathStateId);
+    }
 }
 
 void CGameActor::QueueWillBeAttacked(const WBA& hitInfo)
@@ -6135,7 +6371,8 @@ u32 CGameActor::QueueDamageNumber(CGameActor* sourceActor, int value, u32 colorA
     return delayMs;
 }
 
-void CGameActor::QueueDamageTotal(CGameActor* sourceActor, std::vector<DamageTotalUpdate> updates)
+void CGameActor::QueueDamageTotal(CGameActor* sourceActor, std::vector<DamageTotalUpdate> updates,
+    bool showCriticalDecoration)
 {
     if (updates.empty()) return;
 
@@ -6143,7 +6380,7 @@ void CGameActor::QueueDamageTotal(CGameActor* sourceActor, std::vector<DamageTot
     if (CMsgEffect* effect = SpawnDamageNumberEffect(*this, sourceActor, updates.front().value,
             0xFFFFFF00u, kTotalDamageNumberKind)) {
         for (DamageTotalUpdate& update : updates) update.delayMs -= firstHitDelayMs;
-        effect->SetDamageTotalUpdates(std::move(updates));
+        effect->SetDamageTotalUpdates(std::move(updates), showCriticalDecoration);
         effect->SetStartDelayMs(firstHitDelayMs);
         if (firstHitDelayMs == 0) DeleteTotalNumber(kTotalDamageNumberKind, effect);
     }
@@ -6768,11 +7005,6 @@ void CPc::SetState(int state)
         return;
     }
 
-    if (previousState == kHitReactionStateId) {
-        m_pos.x = m_damageDestX;
-        m_pos.z = m_damageDestZ;
-    }
-
     switch (state) {
     case 0:
         CGameActor::SetState(0);
@@ -6786,13 +7018,13 @@ void CPc::SetState(int state)
             m_curAction = m_baseAction + Get8Dir(m_roty);
         }
         break;
-    case kMoveStateId:
+    case kGameActorWalkStateId:
         m_isCounter = 0;
         if (m_bodyState != 1 && m_bodyState != 2) {
             m_isMotionFreezed = 0;
         }
         m_headDir = 0;
-        CGameActor::SetState(kMoveStateId);
+        CGameActor::SetState(kGameActorWalkStateId);
         break;
     case kAttackStateId:
     case kSecondAttackStateId: {
@@ -6987,7 +7219,7 @@ bool CPc::EnsureBillboardTexture(float cameraLongitude)
             bool usedRuntimeDirectionalAction = false;
             if (m_isMoving) {
                 usedRuntimeDirectionalAction = tryUseRuntimeDirectionalAction(8, 8);
-            } else if (m_stateId == kMoveStateId) {
+            } else if (m_stateId == kGameActorWalkStateId) {
                 // Preserve the last walk-facing direction for the first idle frame
                 // after movement stops so the billboard does not flip for one tick.
                 usedRuntimeDirectionalAction = tryUseRuntimeDirectionalAction(8, 0);
@@ -7025,6 +7257,17 @@ bool CPc::EnsureBillboardTexture(float cameraLongitude)
                 headMotion = ResolveSpriteMotionIndex(*this, actRes, bodyAction);
                 ProcessRenderMotionWaveEvents(this, actRes, bodyAction, headMotion);
             }
+        }
+    }
+
+    const int spinStep = GetRollingCutterSpinStep(timeGetTime());
+    if (spinStep != 0 && samplingActRes) {
+        // Rotate the displayed sprite within its current action.
+        const int spinAction = (bodyAction & ~7) + ((bodyAction + spinStep) & 7);
+        const int motionCount = samplingActRes->GetMotionCount(spinAction);
+        if (motionCount > 0) {
+            bodyAction = spinAction;
+            headMotion = (std::min)(headMotion, motionCount - 1);
         }
     }
 

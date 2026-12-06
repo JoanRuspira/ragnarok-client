@@ -160,6 +160,9 @@ struct SkillPresentation {
     // Motion 1 holds the skill invocation pose at either stage.
     int castMotionType = -1;
     int skillMotionType = -1;
+    int attackMotionRepeats = 0;
+    int attackMotionResumeRange = 10;
+    bool attackMotionRequiresRange = false;
     std::vector<int> castingEffects;
     std::vector<int> castingGroundEffects;
     std::vector<int> castingTargetEffects;

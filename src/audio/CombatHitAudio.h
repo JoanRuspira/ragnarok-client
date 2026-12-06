@@ -17,6 +17,7 @@ struct CombatHitAudio {
     bool longRange = false;
     int weaponImpactElement = -1; // Resolved property for the additional neutral impact.
     const char* waveOverride = nullptr; // Replaces all default hit-audio layers.
+    std::uint8_t magicSquaredHitAudioCount = 0;
 };
 
 inline int CombatImpactWeaponType(const CombatHitAudio& hit)
@@ -30,8 +31,13 @@ inline constexpr std::uint16_t kSkillDamageAudioPacket = 0x7F11;
 inline constexpr int kDamageAudioPacketSize = 38;
 inline constexpr std::uint8_t kMeleeInstrumentElementFlag = 0x10;
 inline constexpr std::uint8_t kRangedMagicArrowElementFlag = 0x20;
+inline constexpr std::uint8_t kMagicSquaredHitAudioCountFlag = 0x40;
+inline constexpr std::uint16_t kSkillIdPoisonReact = 139;
+inline constexpr std::uint16_t kSkillIdThrowStone = 152;
 inline constexpr std::uint16_t kSpellFistAttackSkillId = 158;
+inline constexpr std::uint16_t kSkillIdSandAttack = 803;
 inline constexpr std::uint16_t kSkillIdMetallicFury = 864;
+inline constexpr std::uint16_t kSkillIdVenomKnife = 1004;
 inline constexpr std::uint16_t kSkillIdMetallicSound = 2413;
 inline constexpr std::uint16_t kSkillIdReverberation = 2414;
 inline constexpr std::uint16_t kSkillIdSevereRainstorm = 2418;
@@ -198,6 +204,12 @@ inline std::array<const char*, 3> CombatHitWaves(const CombatHitAudio& hit,
     std::uint32_t randomValue, std::uint16_t skillId = 0)
 {
     if (hit.waveOverride) return { hit.waveOverride, nullptr, nullptr };
+    if (skillId == kSkillIdThrowStone) {
+        return { CombatWeaponWave(0, randomValue), nullptr, nullptr };
+    }
+    if (skillId == kSkillIdPoisonReact || skillId == kSkillIdSandAttack || skillId == kSkillIdVenomKnife) {
+        return { hit.element > 0 ? CombatElementWave(hit.element, true) : nullptr, nullptr, nullptr };
+    }
     if (skillId == kSkillIdMetallicSound || skillId == kSkillIdMetallicFury
         || skillId == kSkillIdReverberation) {
         return { CombatElementWave(0), nullptr, nullptr };

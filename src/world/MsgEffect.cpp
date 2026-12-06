@@ -40,6 +40,8 @@ constexpr int kAttachedActorSpriteMsgEffectType = 203;
 constexpr int kMissMsgEffectType = 13;
 constexpr int kCriticalMsgEffectType = 15;
 constexpr int kLuckyDodgeMsgEffectType = 17;
+constexpr int kCriticalMsgSpriteAction = 2;
+constexpr float kCriticalMsgSpriteSortKey = 1.6f;
 constexpr float kAttachedActorSpriteDepthBias = 0.00015f;
 constexpr float kAttachedActorSpriteWorldWidthCells = 2.0f;
 constexpr float kAttachedActorDepthWorldBiasScale = 0.35f;
@@ -83,6 +85,7 @@ struct QueuedMsgSpriteEffectDraw {
     u32 colorArgb = 0xFFFFFFFFu;
     int alpha = 255;
     float zoom = 1.0f;
+    int minWidthPixels = 0;
     float alphaSortBase = 1.7f;
     float projectedZ = 0.0f;
     float projectedOow = 1.0f;
@@ -1003,7 +1006,8 @@ bool QueueMsgSpriteQuad(const QueuedMsgSpriteEffectDraw& draw)
     const int nativeHeight = (std::max)(1, static_cast<int>(clipBox.bottom - clipBox.top));
     const int referenceWidth = (std::max)(1, static_cast<int>(referenceClipBox.right - referenceClipBox.left));
     const float scale = ResolveQueuedMsgSpriteScale(draw, referenceWidth);
-    const int outWidth = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(nativeWidth) * scale)));
+    const float scaleX = (std::max)(scale, static_cast<float>(draw.minWidthPixels) / static_cast<float>(nativeWidth));
+    const int outWidth = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(nativeWidth) * scaleX)));
     const int outHeight = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(nativeHeight) * scale)));
     const float originX = static_cast<float>(draw.screenX - outWidth / 2) - 0.5f;
     const float originY = static_cast<float>(draw.screenY - outHeight / 2) - 0.5f;
@@ -1023,9 +1027,9 @@ bool QueueMsgSpriteQuad(const QueuedMsgSpriteEffectDraw& draw)
 
         const MsgClipRect rect = ResolveMsgClipRect(clip, *image, draw.useActScale);
         if (rect.width <= 0.0f || rect.height <= 0.0f) continue;
-        const float drawLeft = originX + (rect.left - static_cast<float>(clipBox.left)) * scale;
+        const float drawLeft = originX + (rect.left - static_cast<float>(clipBox.left)) * scaleX;
         const float drawTop = originY + (rect.top - static_cast<float>(clipBox.top)) * scale;
-        const float drawRight = drawLeft + rect.width * scale;
+        const float drawRight = drawLeft + rect.width * scaleX;
         const float drawBottom = drawTop + rect.height * scale;
 
         const float maxU = texture->m_w != 0
@@ -1100,7 +1104,8 @@ bool GetMsgSpriteDrawBounds(const QueuedMsgSpriteEffectDraw& draw, RECT* outRect
     const int nativeHeight = (std::max)(1, static_cast<int>(clipBox.bottom - clipBox.top));
     const int referenceWidth = (std::max)(1, static_cast<int>(referenceClipBox.right - referenceClipBox.left));
     const float scale = ResolveQueuedMsgSpriteScale(draw, referenceWidth);
-    const int outWidth = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(nativeWidth) * scale)));
+    const int outWidth = (std::max)({1, draw.minWidthPixels,
+        static_cast<int>(std::lround(static_cast<float>(nativeWidth) * scale))});
     const int outHeight = (std::max)(1, static_cast<int>(std::lround(static_cast<float>(nativeHeight) * scale)));
     const int originX = draw.screenX - outWidth / 2;
     const int originY = draw.screenY - outHeight / 2;
@@ -1956,10 +1961,11 @@ void CMsgEffect::SetStartDelayMs(u32 milliseconds)
     m_startDelayMs = milliseconds;
 }
 
-void CMsgEffect::SetDamageTotalUpdates(std::vector<DamageTotalUpdate> updates)
+void CMsgEffect::SetDamageTotalUpdates(std::vector<DamageTotalUpdate> updates, bool showCriticalDecoration)
 {
     m_damageTotalUpdates = std::move(updates);
     m_nextDamageTotalUpdate = 0;
+    m_showCriticalDamageTotalDecoration = showCriticalDecoration;
 }
 
 u8 CMsgEffect::OnProcess()
@@ -2255,7 +2261,7 @@ void CMsgEffect::Render(matrix* viewMatrix)
         draw.useActScale = m_msgEffectType == kCriticalMsgEffectType;
         draw.alphaSortBase = m_msgEffectType == kAttachedActorSpriteMsgEffectType
             ? projected.oow
-            : (m_msgEffectType == kCriticalMsgEffectType ? 1.6f : 1.7f);
+            : (m_msgEffectType == kCriticalMsgEffectType ? kCriticalMsgSpriteSortKey : 1.7f);
         if (m_msgEffectType == kAttachedActorSpriteMsgEffectType) {
             draw.projectedZ = projected.z;
             draw.projectedOow = projected.oow;
@@ -2300,11 +2306,26 @@ void CMsgEffect::Render(matrix* viewMatrix)
         totalWidth += digitGap * (digitCount - 1);
     }
 
+    const int screenX = static_cast<int>(std::lround(projected.x));
+    const int screenY = static_cast<int>(std::lround(projected.y));
+    if (isTotalDamage && m_showCriticalDamageTotalDecoration) {
+        QueuedMsgSpriteEffectDraw decoration{};
+        decoration.screenX = screenX;
+        decoration.screenY = screenY;
+        decoration.actionIndex = kCriticalMsgSpriteAction;
+        decoration.alpha = m_alpha;
+        decoration.zoom = 1.6f;
+        decoration.minWidthPixels = totalWidth + 12;
+        decoration.alphaSortBase = kCriticalMsgSpriteSortKey;
+        decoration.useActScale = true;
+        g_queuedMsgSpriteEffects.push_back(decoration);
+    }
+
     int currentLeft = -totalWidth / 2;
     for (int index = 0; index < digitCount; ++index) {
         QueuedMsgEffectDraw draw{};
-        draw.screenX = static_cast<int>(std::lround(projected.x));
-        draw.screenY = static_cast<int>(std::lround(projected.y));
+        draw.screenX = screenX;
+        draw.screenY = screenY;
         draw.digit = digits[index];
         draw.colorArgb = m_colorArgb;
         draw.alpha = m_alpha;

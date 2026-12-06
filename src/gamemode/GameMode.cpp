@@ -1883,30 +1883,28 @@ bool QueueHoverLabelsOverlayQuad(CGameMode& mode)
 }
 #endif
 
-struct CompanionVitalsRect {
+struct ActorVitalsRect {
     RECT bounds;
     COLORREF color;
 };
 
-std::vector<CompanionVitalsRect> CollectCompanionVitalsRects(CGameMode& mode)
+std::vector<ActorVitalsRect> CollectFriendlyVitalsRects(CGameMode& mode)
 {
-    std::vector<CompanionVitalsRect> rects;
+    std::vector<ActorVitalsRect> rects;
     if (!mode.m_world || !mode.m_view) return rects;
     rects.reserve(mode.m_companionVitals.size() * 3);
-    for (const auto& [gid, vitals] : mode.m_companionVitals) {
-        if (vitals.ownerAid != g_session.m_aid && vitals.ownerAid != g_session.m_gid
-            && !g_session.FindPartyMemberByAid(vitals.ownerAid)) continue;
+    const auto appendVitals = [&](u32 gid, const CompanionVitals& vitals, bool hidingPartyMember) {
         const auto actorIt = mode.m_runtimeActors.find(gid);
-        if (actorIt == mode.m_runtimeActors.end()) continue;
+        if (actorIt == mode.m_runtimeActors.end()) return;
         const CGameActor* actor = actorIt->second;
         const bool showHp = vitals.maxHp > 0;
         const bool showSp = vitals.maxSp > 0;
-        if (!actor || !actor->m_isVisible
+        if (!actor || (hidingPartyMember ? !actor->m_isPc || !actor->IsHiding() : !actor->m_isVisible)
             || actor->m_stateId == kGameActorDeathStateId || actor->m_isElementalDeathCorpse
-            || (!showHp && !showSp)) continue;
+            || (!showHp && !showSp)) return;
         int centerX = 0, topY = 0, labelY = 0;
         if (!mode.m_world->GetActorScreenMarker(mode.m_view->GetViewMatrix(),
-                mode.m_view->GetCameraLongitude(), gid, &centerX, &topY, &labelY)) continue;
+                mode.m_view->GetCameraLongitude(), gid, &centerX, &topY, &labelY, hidingPartyMember)) return;
         // Actor markers sit 4px below the feet; player vitals sit 22px below.
         const int left = centerX - (kPlayerVitalsBarWidth + kPlayerVitalsBorderThickness * 2) / 2;
         const int top = labelY + 18;
@@ -1928,14 +1926,32 @@ std::vector<CompanionVitalsRect> CollectCompanionVitalsRects(CGameMode& mode)
             const int width = static_cast<int>(static_cast<u64>(sp) * kPlayerVitalsBarWidth / vitals.maxSp);
             if (width > 0) rects.push_back({ { innerLeft, barTop, innerLeft + width, barTop + kPlayerVitalsBarHeight }, uitheme::kSpBar });
         }
+    };
+    for (const auto& [gid, vitals] : mode.m_companionVitals) {
+        if (gid == vitals.ownerAid) continue; // A player is their own owner in the vitals packet.
+        if (vitals.ownerAid != g_session.m_aid && vitals.ownerAid != g_session.m_gid
+            && !g_session.FindPartyMemberByAid(vitals.ownerAid)) continue;
+        appendVitals(gid, vitals, false);
+    }
+    for (const FRIEND_INFO& member : g_session.GetPartyList()) {
+        const u32 gid = member.AID;
+        if (gid == 0 || gid == g_session.m_aid || gid == g_session.m_gid) continue;
+        const auto found = mode.m_companionVitals.find(gid);
+        if (found != mode.m_companionVitals.end() && found->second.ownerAid == gid) {
+            appendVitals(gid, found->second, true);
+        } else if (member.partyMaxHp > 0) {
+            const CompanionVitals hpOnly{gid, static_cast<u32>((std::max)(0, member.partyHp)),
+                static_cast<u32>(member.partyMaxHp)};
+            appendVitals(gid, hpOnly, true);
+        }
     }
     return rects;
 }
 
-void QueueCompanionVitalsOverlayQuads(CGameMode& mode)
+void QueueFriendlyVitalsOverlayQuads(CGameMode& mode)
 {
     if (!g_hMainWnd) return;
-    const auto rects = CollectCompanionVitalsRects(mode);
+    const auto rects = CollectFriendlyVitalsRects(mode);
     if (rects.empty()) return;
     static std::unique_ptr<CTexture> texture;
     if (!texture) {
@@ -2261,7 +2277,7 @@ void DrawGameplayFallbackToWindow(
         DrawGameplayOverlayToHdc(mode, windowDc);
         DrawActorTextLabels(mode, windowDc);
         DrawPlayerVitalsOverlay(mode, windowDc);
-        for (const auto& rect : CollectCompanionVitalsRects(mode)) {
+        for (const auto& rect : CollectFriendlyVitalsRects(mode)) {
             FillSolidRect(windowDc, rect.bounds, rect.color);
         }
         if (trackMovePerfFrame) {
@@ -7263,6 +7279,9 @@ void EnsureBootstrapSelfActor(CGameMode& mode)
     }
 
     if (createdActor) {
+        if (mode.m_world && mode.m_world->m_attr) {
+            SyncBootstrapSelfActorWorldPos(mode);
+        }
         actor->SetElementalSphereCastLevel(g_session.GetElementalSphereCastLevel());
         const u32 serverNow = g_session.GetServerTime();
         for (const auto& status : g_session.GetActiveStatusIcons()) {
@@ -9544,6 +9563,44 @@ CGameMode::CGameMode()
 CGameMode::~CGameMode() {
 }
 
+void CGameMode::CancelGroundMove()
+{
+    m_isLeftButtonHeld = 0;
+    m_hasHeldMoveTarget = 0;
+    m_heldMoveTargetCellX = -1;
+    m_heldMoveTargetCellY = -1;
+    m_lastMoveRequestCellX = -1;
+    m_lastMoveRequestCellY = -1;
+    m_lastMoveRequestTick = 0;
+    if (m_world && m_world->m_player) {
+        m_world->m_player->m_isWaitingMoveAck = 0;
+    }
+}
+
+void CGameMode::OnActorWalkInterrupted(CGameActor& actor)
+{
+    const bool local = m_world && m_world->m_player == &actor;
+    if (local) {
+        CancelGroundMove();
+    }
+
+    int tileX = 0;
+    int tileY = 0;
+    if (!WorldToAttrCell(m_world, actor.m_pos.x, actor.m_pos.z, &tileX, &tileY)) {
+        return;
+    }
+
+    actor.m_moveSrcX = actor.m_moveDestX = actor.m_lastTlvertX = tileX;
+    actor.m_moveSrcY = actor.m_moveDestY = actor.m_lastTlvertY = tileY;
+    m_actorPosList[actor.m_gid] = CellPos{tileX, tileY};
+
+    if (local) {
+        g_session.SetPlayerPosDir(tileX, tileY, g_session.m_playerDir);
+        m_attackChaseSourceCellX = tileX;
+        m_attackChaseSourceCellY = tileY;
+    }
+}
+
 void CGameMode::ReleaseHeldAttack()
 {
     const bool wasHeld = m_heldAttackTargetGid != 0;
@@ -9821,7 +9878,7 @@ int  CGameMode::OnRun() {
             g_overlayMovePerfStats.queueMsgMs += QpcNowMs() - msgStartMs;
         }
         QueuePlayerVitalsOverlayQuad(*this);
-        QueueCompanionVitalsOverlayQuads(*this);
+        QueueFriendlyVitalsOverlayQuads(*this);
         if (!IsQtUiRuntimeEnabled()) {
             QueueHoverLabelsOverlayQuad(*this);
         }
@@ -10014,7 +10071,6 @@ void CGameMode::OnUpdate() {
 
     const DWORD bootstrapStart = GetTickCount();
     EnsureBootstrapWorldAssets(*this);
-    SyncBootstrapSelfActorWorldPos(*this);
     SyncGroundItemsToWorld(*this);
     const DWORD bootstrapEnd = GetTickCount();
 

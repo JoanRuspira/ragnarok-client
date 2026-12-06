@@ -47,7 +47,7 @@ float WaveVolumeScale(const char* path)
     });
     if (name == "doom.wav" || name == "doom2.wav") return 0.4f;
     if (name == "wizard_waterball_chulung.wav") return 1.3f;
-    return name == "ef_beginspell.wav" ? 0.5f : 1.0f;
+    return name == "ef_beginspell.wav" || name == "_poison.wav" ? 0.5f : 1.0f;
 }
 
 bool CopyBuffer(unsigned char** dst, int* dstSize, const unsigned char* src, int size)

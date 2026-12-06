@@ -3514,7 +3514,7 @@ bool BuildBillboardRenderEntry(CPc* actor,
         return false;
     }
 
-    if (!actor->m_isVisible) {
+    if (!actor->m_isVisible || actor->IsHiding()) {
         return false;
     }
     if (!actor->EnsureBillboardTexture(cameraLongitude) || !actor->m_billboardTexture) {
@@ -6112,6 +6112,7 @@ void CWorld::SyncBillboardFrameCacheKey(u64 viewSnapTag)
 
 void CWorld::UpdateBillboardActorFingerprint()
 {
+    const u32 now = timeGetTime();
     u64 h = 1469598103934665603ull;
     auto mix = [&h](u64 x) {
         h ^= x;
@@ -6139,6 +6140,7 @@ void CWorld::UpdateBillboardActorFingerprint()
         mix(static_cast<u64>(static_cast<u32>(a->m_isMoving)));
         mix(static_cast<u64>(static_cast<u32>(a->m_curAction)));
         mix(static_cast<u64>(static_cast<u32>(a->m_curMotion)));
+        mix(static_cast<u64>(a->GetRollingCutterSpinStep(now)));
         mix(static_cast<u64>(static_cast<u32>(a->m_stateId)));
         mix(static_cast<u64>(static_cast<u32>(a->m_isSitting)));
         for (int motion : pc->m_cachedBillboardAccessoryMotions) {
@@ -6912,6 +6914,7 @@ void CWorld::RenderActors(const matrix& viewMatrix, float cameraLongitude)
                 s_attachedActorRenderFrame);
         }
         if (RenderCachedBillboard(entry)) {
+            entry.actor->RenderStunStars(entry.baseX, entry.top, now);
             entry.actor->RenderEmotion(entry.baseX, entry.top, now);
         }
         if (entry.actor && entry.actor->m_cartEffect) {
@@ -6964,7 +6967,8 @@ bool CWorld::GetActorScreenMarker(const matrix& viewMatrix,
     u32 gid,
     int* outCenterX,
     int* outTopY,
-    int* outLabelY) const
+    int* outLabelY,
+    bool showHidingPosition) const
 {
     if (outCenterX) {
         *outCenterX = 0;
@@ -6988,7 +6992,7 @@ bool CWorld::GetActorScreenMarker(const matrix& viewMatrix,
         }
     }
 
-    if (!actor || !actor->m_isVisible) {
+    if (!actor || (actor->IsHiding() ? !showHidingPosition : !actor->m_isVisible)) {
         return false;
     }
 

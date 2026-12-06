@@ -10,6 +10,7 @@
 #include <vector>
 #include <list>
 #include <memory>
+#include <optional>
 #include <set>
 
 // Forward declarations
@@ -39,6 +40,7 @@ constexpr int kStatusTypeSphere1 = 363; // EFST_SUMMON1
 constexpr int kStatusTypeSphere2 = 364; // EFST_SUMMON2
 constexpr int kStatusTypeSphere3 = 365; // EFST_SUMMON3
 constexpr int kStatusTypeSphere4 = 366; // EFST_SUMMON4
+constexpr u16 kSkillIdHiding = 51;
 constexpr u16 kSkillIdAcousticRythm = 307;
 constexpr u16 kSkillIdBattleDrums = 309;
 constexpr u16 kSkillIdImpressiveRiff = 320;
@@ -110,15 +112,26 @@ struct WBA {
     int damage = 0;
     u32 damageColor = 0;
     int damageKind = 0;
-    float damageDestX = 0.0f;
-    float damageDestZ = 0.0f;
+    bool showDamageNumber = true;
+    bool causesFlinch = false;
     CombatHitAudio hitAudio;
     bool playHitSound = false;
     int elementalHitEffectId = -1;
 };
+
+struct SkillAttackMotionTiming {
+    u32 intervalMs = 0;
+    std::vector<u32> startTicks;
+};
+
+struct HitTimedMeleeCast {
+    u32 targetGid = 0;
+    std::optional<u32> lastMotionTick;
+};
 struct _MSG2AI { u8 gap[32]; };
 struct PROCEEDTYPE { int type; };
 
+constexpr int kGameActorWalkStateId = 1;
 constexpr int kGameActorAttackStateId = 2;
 constexpr int kGameActorDeathStateId = 3;
 constexpr int kGameActorPickupStateId = 5;
@@ -132,8 +145,17 @@ constexpr int kGameActorInstrumentPerformanceStateId = 18;
 // Server opt1/body states.
 constexpr int kActorBodyStateStone = 1;
 constexpr int kActorBodyStateFreeze = 2;
+constexpr int kActorBodyStateStun = 3;
 constexpr int kActorBodyStateStoneWait = 6;
 constexpr int kActorBodyStateImprison = 8;
+
+constexpr int kActorHealthStateBlindMask = 0x0010; // Server opt2.
+
+// Server option bits used by actor snapshots and state-change packets.
+constexpr int kEffectStateHidingMask = 0x0002;
+constexpr int kEffectStateCloakingMask = 0x0004;
+constexpr int kEffectStateInvisibleMask = 0x0040;
+constexpr int kEffectStateHiddenMask = kEffectStateHidingMask | kEffectStateCloakingMask | kEffectStateInvisibleMask;
 
 //===========================================================================
 // Actor Hierarchy
@@ -265,6 +287,7 @@ public:
 
     void PlayEmotion(u8 emotionType);
     void RenderEmotion(float screenX, float headTopY, u32 now);
+    void RenderStunStars(float screenX, float headTopY, u32 now) const;
     void SetChatBubbleText(const std::string& text, u32 untilTick);
     void ClearChatBubbleText();
     bool HasActiveChatBubble(u32 now) const;
@@ -277,6 +300,7 @@ public:
     bool HasActiveSkillName(u32 now) const;
     const std::string& GetSkillNameText() const { return m_skillNameText; }
     bool IsFreezeStatusActive() const;
+    bool IsBlindStatusActive() const;
     bool IsMagicCellStatusActive() const;
     bool IsStatusAnimationFrozen() const;
     u32 GetBodyStateSpriteTint() const;
@@ -316,7 +340,6 @@ public:
     char m_99;
     int m_bodyState, m_effectState, m_healthState, m_pkState;
     int m_isSitting;
-    float m_damageDestX, m_damageDestZ;
     u32 m_effectLaunchCnt, m_vanishTime;
     u32 m_elementalRemoveAfterTick = 0;
     u32 m_elementalCorpseHoldUntilTick = 0;
@@ -343,6 +366,9 @@ public:
     std::set<int> m_presentedCastSkillIds;
     bool m_windmillPoemSelfEffectPlayed = false;
     u16 m_castingSkillId = 0;
+    HitTimedMeleeCast m_hundredSpearCast;
+    HitTimedMeleeCast m_sonicBlowCast;
+    HitTimedMeleeCast m_crossImpactCast;
     u16 m_localCastCompletionSkillId = 0;
     u32 m_localCastCompletionTick = 0;
     int m_pendingElementalSummonLevel = 0;
@@ -378,12 +404,18 @@ public:
     virtual void SendMsg(CGameObject* src, int msg, msgparam_t par1, msgparam_t par2, msgparam_t par3) override;
     virtual int  Get8Dir(float rot) override;
     virtual void SetState(int state);
+    void StopWalking();
     void PlaySkillMotion(int motionType, int durationMs, bool casting);
+    void StartRepeatedSkillAttackMotion(u16 skillId, u32 targetGid, const vector3d& targetPos, int count,
+        int resumeRange, bool requiresRange, SkillAttackMotionTiming timing);
+    void CancelRepeatedSkillAttackMotion();
+    bool YieldRepeatedSkillAttackMotion(u16 skillId);
     virtual void ProcessWillBeAttacked();
     virtual void SetModifyFactorOfmotionSpeed(int attackMT);
     virtual int GetAttackMotion();
     virtual void RegisterPos();
     virtual void UnRegisterPos();
+    bool IsHiding() const { return (m_effectState & kEffectStateHidingMask) != 0; }
     void StartHideFade(u32 durationMs);
     void CancelHideFade();
     bool IsHideFadeActive(u32 now) const;
@@ -402,17 +434,39 @@ public:
     void SetSphereStatus(int sphereIndex, bool active, int element = 0);
     bool IsSphereStatusActive(int sphereIndex) const;
     int GetSpherePresentationEffectId(int sphereIndex) const;
+    void BeginRollingCutterCast();
+    void CancelRollingCutterCast();
+    void FinishRollingCutterCast();
+    int GetRollingCutterSpinStep(u32 now) const;
+    void SetRollingCutterStatus(bool active, int count = 0);
     void QueueWillBeAttacked(const WBA& hitInfo);
     // Skill sequences supply their own hit spacing instead of joining the normal-attack queue.
     u32 QueueDamageNumber(CGameActor* sourceActor, int value, u32 colorArgb, int kind,
         u32 delayMs = 0, bool serializeWhiteNumbers = true);
-    void QueueDamageTotal(CGameActor* sourceActor, std::vector<DamageTotalUpdate> updates);
+    void QueueDamageTotal(CGameActor* sourceActor, std::vector<DamageTotalUpdate> updates,
+        bool showCriticalDecoration = false);
     void DeleteMatchingEffect(CMsgEffect* effect);
     void DeleteTotalNumber(int kind, const CMsgEffect* keepEffect = nullptr);
     void ProcessSkillRechargeGageOverlay(int screenCenterX, int screenTopY);
     void DestroySkillRechargeGage();
 
 private:
+    void AdvanceRepeatedSkillAttackMotion();
+
+    struct RepeatedSkillAttackMotion {
+        enum class Phase { Ready, Playing, Walking, OtherAction };
+        u16 skillId = 0;
+        u32 targetGid = 0;
+        vector3d targetPos{};
+        int remaining = 0;
+        u32 swingMs = 0;
+        int resumeRange = 0;
+        bool requiresRange = false;
+        Phase phase = Phase::Ready;
+        SkillAttackMotionTiming timing;
+    };
+    RepeatedSkillAttackMotion m_repeatedSkillAttack;
+
     int m_emotionAction = -1;
     u32 m_emotionStartTick = 0;
     int m_emotionMotionCount = 0;
@@ -423,6 +477,9 @@ private:
         u32 durationMs = 0;
     };
     std::array<SongStatusTiming, 4> m_songStatuses{};
+    int m_rollingCutterCount = 0;
+    int m_rollingCutterCountBeforeCast = 0;
+    std::optional<u32> m_rollingCutterSpinStartTick;
 };
 
 class CMsgEffect : public CGameObject {
@@ -433,7 +490,7 @@ public:
     u8 OnProcess() override;
     void OnActorDeleted(const CGameActor* actor) override;
     void SetStartDelayMs(u32 milliseconds);
-    void SetDamageTotalUpdates(std::vector<DamageTotalUpdate> updates);
+    void SetDamageTotalUpdates(std::vector<DamageTotalUpdate> updates, bool showCriticalDecoration);
     void SendMsg(CGameObject* sender, int msg, msgparam_t par1, msgparam_t par2, msgparam_t par3) override;
     void Render(matrix* viewMatrix) override;
 
@@ -472,6 +529,7 @@ public:
 private:
     std::vector<DamageTotalUpdate> m_damageTotalUpdates;
     std::size_t m_nextDamageTotalUpdate = 0;
+    bool m_showCriticalDamageTotalDecoration = false;
 };
 
 void SetRuntimeActorCameraLongitude(float longitude);

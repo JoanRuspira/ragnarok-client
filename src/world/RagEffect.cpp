@@ -2989,6 +2989,31 @@ void CGameActor::RenderEmotion(float screenX, float headTopY, u32 now)
         0xFFFFFFFFu, D3DBLEND_INVSRCALPHA, kEmotionOverlaySortKey, 1 | 8);
 }
 
+void CGameActor::RenderStunStars(float screenX, float headTopY, u32 now) const
+{
+    if (m_bodyState != kActorBodyStateStun || m_stateId == kGameActorDeathStateId
+        || !m_isVisibleBody || !g_session.m_isEffectOn) {
+        return;
+    }
+
+    CTexture* texture = g_texMgr.GetMaskedTexture("data\\texture\\effect\\stun.bmp");
+    constexpr int kStarCount = 3;
+    constexpr u32 kOrbitPeriodMs = 800;
+    constexpr float kOrbitRadiusX = 14.0f;
+    constexpr float kOrbitRadiusY = 4.0f;
+    const float phase = static_cast<float>(now % kOrbitPeriodMs) / kOrbitPeriodMs * (2.0f * kPi);
+    const tlvertex3d anchor{ screenX, headTopY - 16.0f, 0.0f, 1.0f,
+        0xFFFFFFFFu, 0xFF000000u, 0.0f, 0.0f };
+
+    for (int star = 0; star < kStarCount; ++star) {
+        const float angle = phase + star * (2.0f * kPi / kStarCount);
+        const float depth = std::sin(angle);
+        const float size = 64.0f + depth * 10.0f;
+        SubmitScreenQuad(anchor, texture, std::cos(angle) * kOrbitRadiusX, depth * kOrbitRadiusY,
+            size, size, 0xFFFFFFFFu, D3DBLEND_INVSRCALPHA, 0.96f + depth * 0.001f, 1 | 8);
+    }
+}
+
 bool RenderSpearProjectile(const tlvertex3d& anchor, float directionX, float directionY, float alpha)
 {
     // CP949: data\sprite\이펙트\창. Action 4 leaves the downward-pointing spear unrotated.
@@ -4249,7 +4274,8 @@ void CRagEffect::RenderAniClip(int layerIndex, const KAC_LAYER& layer, const KAC
     const auto clampColor = [](float value) -> unsigned int {
         return static_cast<unsigned int>((std::max)(0.0f, (std::min)(255.0f, value)));
     };
-    unsigned int color = (clampColor(xform.crA) << 24)
+    const float alpha = m_type == kRagEffectBlind ? xform.crA * 1.75f : xform.crA;
+    unsigned int color = (clampColor(alpha) << 24)
         | (clampColor(xform.crR) << 16)
         | (clampColor(xform.crG) << 8)
         | clampColor(xform.crB);
@@ -5089,11 +5115,11 @@ void CRagEffect::SetStartDelayMs(u32 milliseconds)
     for (const auto& component : m_componentEffects) component->SetStartDelayMs(m_startDelayMs);
 }
 
-void CRagEffect::ScheduleStrImpact(int impactFrame, u32 impactDelayMs, u32 hitIntervalMs)
+std::optional<u32> CRagEffect::ScheduleStrImpact(int impactFrame, u32 impactDelayMs, u32 hitIntervalMs)
 {
     const int frameCount = GetStrFrameCount();
     if (m_handler != Handler::EzStr || !m_aniClips || m_aniClips->nFPS <= 0
-        || impactFrame <= 0 || impactFrame >= frameCount) return;
+        || impactFrame <= 0 || impactFrame >= frameCount) return std::nullopt;
 
     float frameMs = 1000.0f / static_cast<float>(m_aniClips->nFPS);
     if (hitIntervalMs > 0) {
@@ -5107,6 +5133,7 @@ void CRagEffect::ScheduleStrImpact(int impactFrame, u32 impactDelayMs, u32 hitIn
     m_tickCarryMs = impactDelayMs == 0 ? (impactFrame + 1) * frameMs : frameMs;
     const u32 travelMs = static_cast<u32>(std::ceil(impactFrame * frameMs));
     SetStartDelayMs(impactDelayMs > travelMs ? impactDelayMs - travelMs : 0u);
+    return m_lastProcessTick + m_startDelayMs;
 }
 
 void CRagEffect::SuppressPresentationSound()
@@ -5216,7 +5243,8 @@ void CRagEffect::ApplySkillLevelTint(int level)
 void CRagEffect::DetachFromMaster(CRenderObject* knownMaster)
 {
     if (IsSkillUnitArea() || m_handler == Handler::ActorLink || m_handler == Handler::LeaderOfThePack
-        || m_type == kRagEffectMagicCell
+        || m_type == kRagEffectMagicCell || m_type == kRagEffectBlind
+        || m_type == kRagEffectRollingCutterCast || IsRollingCutterCountEffect(m_type)
         || IsFreezeStatusLoop() || IsSphereStatusEffect()) Cancel();
     for (auto& component : m_componentEffects) {
         component->DetachFromMaster(knownMaster);
@@ -7392,6 +7420,10 @@ u8 CRagEffect::OnProcess()
         const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
         if (!g_session.m_isEffectOn || !actor || !actor->IsFreezeStatusActive()) return 0;
     }
+    if (m_type == kRagEffectBlind) {
+        const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
+        if (!g_session.m_isEffectOn || !actor || !actor->IsBlindStatusActive()) return 0;
+    }
     if (IsSkillUnitArea() && !ResolveCurrentMaster()) return 0;
     if (m_handler == Handler::MagicCell) {
         const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
@@ -8907,6 +8939,10 @@ void CRagEffect::Render(matrix* viewMatrix)
     if (!viewMatrix || m_cancelled || m_startDelayMs > 0) {
         return;
     }
+    if (m_type == kRagEffectRollingCutterCast || IsRollingCutterCountEffect(m_type)) {
+        const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
+        if (!g_session.m_isEffectOn || !actor || !actor->m_isVisible || !actor->m_isVisibleBody) return;
+    }
     if (IsSphereStatusEffect()) {
         const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
         if (!g_session.m_isEffectOn || !actor
@@ -8916,6 +8952,11 @@ void CRagEffect::Render(matrix* viewMatrix)
     if (IsFreezeStatusLoop()) {
         const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
         if (!g_session.m_isEffectOn || !actor || !actor->IsFreezeStatusActive()
+            || !actor->m_isVisible || !actor->m_isVisibleBody) return;
+    }
+    if (m_type == kRagEffectBlind) {
+        const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
+        if (!g_session.m_isEffectOn || !actor || !actor->IsBlindStatusActive()
             || !actor->m_isVisible || !actor->m_isVisibleBody) return;
     }
     // Apply the layer and screen-pixel shift to every face submitted by this

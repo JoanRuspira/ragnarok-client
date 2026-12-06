@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <utility>
 
 extern "C" {
@@ -119,7 +120,7 @@ bool ReadVariant(lua_State* state, int table, SkillEffectVariant& variant, std::
     return lua_istable(state, table)
         && ReadString(state, table, "str", variant.strPath, true, error)
         && ReadString(state, table, "wav", variant.wavPath, false, error)
-        && ValidateResourcePath(variant.strPath, "data\\texture\\effect\\", ".str", error)
+        && ValidateResourcePath(variant.strPath, "data\\texture\\", ".str", error)
         && (variant.wavPath.empty() || ValidateResourcePath(variant.wavPath, "data\\wav\\", ".wav", error));
 }
 
@@ -772,6 +773,7 @@ struct PresentationCatalog {
             }
         }
         lua_pop(state, 1);
+        std::set<int> nativeEffectIds;
         lua_getfield(state, 1, "effects");
         if (!lua_isnil(state, -1)) {
             if (!lua_istable(state, -1)) {
@@ -782,9 +784,17 @@ struct PresentationCatalog {
             lua_pushnil(state);
             while (lua_next(state, entries)) {
                 int id = 0;
-                SkillEffectPresentation effect;
-                if (!ReadIdKey(state, id, error, 0) || !ReadEffect(state, -1, effect, error)) return false;
-                effects.emplace(id, std::move(effect));
+                bool native = false;
+                if (!ReadIdKey(state, id, error, 0) || !lua_istable(state, -1)
+                    || !ReadBoolean(state, -1, "native", native, error)) return false;
+                if (native) {
+                    // Leave built-in effects out of the presentation override lookup.
+                    nativeEffectIds.insert(id);
+                } else {
+                    SkillEffectPresentation effect;
+                    if (!ReadEffect(state, -1, effect, error)) return false;
+                    effects.emplace(id, std::move(effect));
+                }
                 lua_pop(state, 1);
             }
         }
@@ -819,6 +829,9 @@ struct PresentationCatalog {
                 || !ReadInteger(state, entry, "motion_type", skill.motionType, error)
                 || !ReadSkillMotionType(state, entry, "cast_motion_type", skill.castMotionType, error)
                 || !ReadSkillMotionType(state, entry, "skill_motion_type", skill.skillMotionType, error)
+                || !ReadInteger(state, entry, "attack_motion_repeats", skill.attackMotionRepeats, error)
+                || !ReadInteger(state, entry, "attack_motion_resume_range", skill.attackMotionResumeRange, error)
+                || !ReadBoolean(state, entry, "attack_motion_requires_range", skill.attackMotionRequiresRange, error)
                 || !ReadSkillEffects(state, entry, "casting", skill.castingEffects, error)
                 || !ReadSkillEffects(state, entry, "casting_ground", skill.castingGroundEffects, error)
                 || !ReadSkillEffects(state, entry, "casting_target", skill.castingTargetEffects, error)
@@ -828,6 +841,10 @@ struct PresentationCatalog {
                 || !ReadSelectionEffects(state, entry, skill.selectionEffects, error)) return false;
             if (skill.damageNumberDelayMs < 0) {
                 error = "expected a nonnegative damage_number_delay_ms";
+                return false;
+            }
+            if (skill.attackMotionRepeats < 0 || skill.attackMotionResumeRange < 1) {
+                error = "expected nonnegative attack_motion_repeats and positive attack_motion_resume_range";
                 return false;
             }
             skill.sourceServerNotified = serverNotified;
@@ -857,7 +874,7 @@ struct PresentationCatalog {
             for (const auto* ids : { &skill.castingEffects, &skill.castingGroundEffects,
                     &skill.castingTargetEffects, &skill.sourceEffects, &skill.targetEffects, &skill.groundEffects }) {
                 for (int effectId : *ids) {
-                    if (!effects.count(effectId)) {
+                    if (!effects.count(effectId) && !nativeEffectIds.count(effectId)) {
                         error = "undefined effect reference: " + std::to_string(effectId);
                         return false;
                     }

@@ -98,6 +98,7 @@ constexpr u16 kSkillIdMarionetteControl = 396;
 constexpr u16 kSkillIdWindmillPoem = 2381;
 constexpr int kStatusTypeMarionetteCaster = 121; // EFST_MARIONETTE_MASTER
 constexpr int kStatusTypeMarionetteTarget = 122; // EFST_MARIONETTE
+constexpr int kStatusTypeRollingCutter = 339; // EFST_ROLLINGCUTTER
 constexpr u16 kMarionetteLinkRangeCells = 11;
 
 PendingDisconnectAction g_pendingDisconnectAction = PendingDisconnectAction::None;
@@ -209,14 +210,10 @@ constexpr u32 kNotifyEffectBaseLevelUp = 0;
 constexpr u16 kSkillMerchantIdentify = 40;
 constexpr int kEffectStateSightMask = 0x0001;
 constexpr int kEffectStateRuwachMask = 0x2000;
-constexpr int kEffectStateHidingMask = 0x0004;
-constexpr int kEffectStateSpecialHidingMask = 0x0040;
-constexpr int kEffectStateBurrowMask = 0x0002;
 constexpr int kEffectStatePushCartMask = 0x0008 | 0x0080 | 0x0100 | 0x0200 | 0x0400;
 constexpr int kSightStateEffectId = 601;
 constexpr int kHideStartEffectId = 159;
 constexpr u32 kHideFadeDurationMs = 180;
-constexpr u16 kSkillIdHiding = 51;
 constexpr u16 kSkillIdCloaking = 135;
 constexpr u32 kPendingLocalHideSkillWindowMs = 1200;
 
@@ -234,7 +231,7 @@ int ResolveHideSkillEffectStateMask(u16 skillId)
     case kSkillIdHiding:
         return kEffectStateHidingMask;
     case kSkillIdCloaking:
-        return kEffectStateSpecialHidingMask;
+        return kEffectStateCloakingMask;
     default:
         return 0;
     }
@@ -355,8 +352,8 @@ void ApplyPendingLocalHideSkillFallback(CGameActor* actor, u16 skillId)
     if (g_pendingLocalHideSkillRequest.expectedActive) {
         actor->m_effectState |= mask;
         if (mask == kEffectStateHidingMask) {
-            actor->m_effectState &= ~kEffectStateSpecialHidingMask;
-        } else if (mask == kEffectStateSpecialHidingMask) {
+            actor->m_effectState &= ~kEffectStateCloakingMask;
+        } else if (mask == kEffectStateCloakingMask) {
             actor->m_effectState &= ~kEffectStateHidingMask;
         }
     } else {
@@ -375,6 +372,12 @@ void ApplyPendingLocalHideSkillFallback(CGameActor* actor, u16 skillId)
 bool HasEffectStateFlag(int effectState, int mask)
 {
     return (effectState & mask) != 0;
+}
+
+int ResolveSnapshotEffectState(u32 option, u32 opt3)
+{
+    // opt3 is a separate namespace. Buffs such as Overthrust reuse visibility bits.
+    return static_cast<int>(option != 0 ? option : (opt3 & ~static_cast<u32>(kEffectStateHiddenMask)));
 }
 
 bool IsEffectStatePushCart(int effectState)
@@ -456,43 +459,38 @@ void RefreshActorEffectStatePresentation(CGameActor* actor, int oldEffectState)
     }
 
     const int effectState = actor->m_effectState;
-    const bool oldHiding = HasEffectStateFlag(oldEffectState, kEffectStateHidingMask);
-    const bool oldSpecialHiding = HasEffectStateFlag(oldEffectState, kEffectStateSpecialHidingMask);
-    const bool hiding = HasEffectStateFlag(effectState, kEffectStateHidingMask);
-    const bool specialHiding = HasEffectStateFlag(effectState, kEffectStateSpecialHidingMask);
-    const bool burrow = HasEffectStateFlag(effectState, kEffectStateBurrowMask);
+    const bool hiding = actor->IsHiding();
+    const bool hidden = HasEffectStateFlag(effectState, kEffectStateHiddenMask);
     const bool pushCartChanged = IsEffectStatePushCartChanged(effectState, oldEffectState);
     const bool hasPushCart = IsEffectStatePushCart(effectState);
-    const bool bodyVisible = !(hiding || specialHiding || burrow);
-    const bool fullyVisible = !(hiding || specialHiding);
-    const bool suppressPushCart = hiding || specialHiding || burrow;
-    const bool enteredHidden = (!oldHiding && hiding) || (!oldSpecialHiding && specialHiding);
-    const bool exitedHidden = (oldHiding && !hiding) || (oldSpecialHiding && !specialHiding);
+    const bool enteredFade = HasEffectStateFlag(effectState & ~oldEffectState,
+        kEffectStateCloakingMask | kEffectStateInvisibleMask);
+    const bool exitedHidden = HasEffectStateFlag(oldEffectState & ~effectState, kEffectStateHiddenMask);
 
-    if (enteredHidden) {
+    if (!hiding && enteredFade) {
         actor->SendMsg(actor, 109, kHideStartEffectId, 0, 0);
         actor->LaunchEffect(kHideStartEffectId, vector3d{}, 0.0f);
         actor->StartHideFade(kHideFadeDurationMs);
-    } else if (exitedHidden) {
+    } else if (hiding || exitedHidden) {
         actor->CancelHideFade();
         actor->SendMsg(actor, 109, kHideStartEffectId, 0, 0);
     }
 
     if (!actor->IsHideFadeActive(timeGetTime())) {
-        actor->m_isVisibleBody = bodyVisible ? 1 : 0;
-        actor->m_isVisible = fullyVisible ? 1 : 0;
-        actor->m_shadowOn = bodyVisible ? 1 : 0;
+        actor->m_isVisibleBody = !hidden;
+        actor->m_isVisible = !hidden;
+        actor->m_shadowOn = !hidden;
     }
 
     if (HasEffectStateFlag(effectState, kEffectStateSightMask) && !ActorHasAttachedEffect(actor, kSightStateEffectId)) {
         actor->LaunchEffect(kSightStateEffectId, vector3d{}, 0.0f);
     }
 
-    if ((pushCartChanged || suppressPushCart || !hasPushCart) && actor->m_cartEffect) {
+    if ((pushCartChanged || hidden || !hasPushCart) && actor->m_cartEffect) {
         actor->SendMsg(actor, 52, 0, 0, 0);
     }
 
-    if (hasPushCart && !suppressPushCart && !actor->m_cartEffect) {
+    if (hasPushCart && !hidden && !actor->m_cartEffect) {
         const int cartEffectType = ResolvePushCartEffectType(*actor);
         if (cartEffectType != 0) {
             actor->SendMsg(actor, 51, cartEffectType, 0, 0);
@@ -515,10 +513,14 @@ constexpr u32 kNotifyEffectJobLevelUpSuperNovice = 8;
 constexpr u32 kNotifyEffectBaseLevelUpTaekwon = 9;
 constexpr u16 kSkillIdHeal = 28;
 constexpr u16 kSkillIdSpearCannon = 59;
+constexpr u16 kSkillIdSonicBlow = 136;
+constexpr u16 kSkillIdRollingCutter = 2036;
+constexpr u16 kSkillIdHundredSpear = 2312;
 constexpr u16 kSkillIdGrimtooth = 137;
 constexpr u16 kSkillIdShieldBoomerang = 251;
 constexpr u16 kSkillIdMagicTomahawk = 337;
 constexpr u16 kSkillIdShieldChain = 860;
+constexpr u16 kSkillIdCrossImpact = 869;
 constexpr u16 kSkillIdShieldChainAttack = 946;
 constexpr u16 kSkillIdShieldSlam = 947;
 constexpr u16 kSkillIdRapidSmiting = 480;
@@ -567,6 +569,8 @@ constexpr u32 kEffectIdHealLarge = 313;
 constexpr u32 kEffectIdHealHuge = 325;
 constexpr u32 kEffectIdGrimtooth = 123;
 constexpr u32 kEffectIdGrimtoothImpact = 132;
+constexpr int kEffectIdSonicBlowImpact = 1354;
+constexpr int kEffectIdSonicBlowCast = 50325;
 constexpr int kRecoveryNumberKind = 114;
 constexpr u32 kRecoveryHpNumberColor = 0xFF00FF00u;
 constexpr u32 kRecoverySpNumberColor = 0xFF0000FFu;
@@ -601,7 +605,8 @@ bool ApplySelfStatusUpdate(CGameMode& mode, u32 statusType, u32 value);
 void ClearAttachedSkillEffects(CGameActor* actor, int preserveBeginEffectId = -1);
 CRagEffect* SpawnWorldSkillEffect(CGameMode& mode, int effectId, const vector3d& position);
 void StartSkillSourceAnimation(CGameActor* actor, const vector3d* targetPos, int attackMotionMs,
-    u16 skillId = 0, CGameActor* targetActor = nullptr, u16 hitCount = 1, u16 skillLevel = 0);
+    u16 skillId = 0, CGameActor* targetActor = nullptr, u16 hitCount = 1, u16 skillLevel = 0,
+    const SkillAttackMotionTiming& repeatTiming = SkillAttackMotionTiming{});
 
 int ResolveHealVisualEffectId(u32 amount)
 {
@@ -947,6 +952,10 @@ void HandleSkillCastCancel(CGameMode& mode, const PacketView& packet)
     }
 
     ClearAttachedSkillEffects(actor);
+    actor->CancelRollingCutterCast();
+    actor->m_hundredSpearCast.targetGid = 0;
+    actor->m_sonicBlowCast.targetGid = 0;
+    actor->m_crossImpactCast.targetGid = 0;
     actor->m_localCastCompletionSkillId = 0;
     actor->m_spellFistCastSkillId = 0;
     actor->m_spellFistEffectUntilTick = 0;
@@ -999,7 +1008,8 @@ void ApplyStatusChangePacket(CGameMode& mode, int statusType, u32 actorId, bool 
     // status icons belong in the UI.
     if ((statusType == kStatusTypeFrenzy || statusType == kStatusTypeBloodsport
             || statusType == kStatusTypeMilleniumShields || statusType == kStatusTypeEnergyCoat
-            || statusType == kStatusTypeCamouflage || sphereStatus || songStatusIndex >= 0) && actorId != 0) {
+            || statusType == kStatusTypeCamouflage || statusType == kStatusTypeRollingCutter
+            || sphereStatus || songStatusIndex >= 0) && actorId != 0) {
         CGameActor* actor = ResolveNotifyEffectActor(mode, actorId);
         // The local bootstrap creates a CPlayer; do not replace it with a generic
         // placeholder if the status arrives first. Its icon retains the status.
@@ -1009,6 +1019,7 @@ void ApplyStatusChangePacket(CGameMode& mode, int statusType, u32 actorId, bool 
             else if (statusType == kStatusTypeBloodsport) actor->SetBloodsportStatus(active, remainingMs);
             else if (statusType == kStatusTypeEnergyCoat) actor->SetEnergyCoatStatus(active, remainingMs);
             else if (statusType == kStatusTypeMilleniumShields) actor->SetMilleniumShieldsStatus(active, remainingMs);
+            else if (statusType == kStatusTypeRollingCutter) actor->SetRollingCutterStatus(active, value1);
             else if (statusType == kStatusTypeCamouflage) {
                 // Camouflage's status snapshot can report the next upkeep tick.
                 actor->m_camouflageStatusActive = active;
@@ -1222,7 +1233,7 @@ void HandleElementalStatus(CGameMode& mode, const PacketView& packet)
     }
 }
 
-void HandleFriendlyCompanionVitals(CGameMode& mode, const PacketView& packet)
+void HandleFriendlyActorVitals(CGameMode& mode, const PacketView& packet)
 {
     if (!packet.data || packet.packetLength < 26) return;
     const u32 gid = ReadLE32(packet.data + 2);
@@ -3775,6 +3786,13 @@ void PrepareSameMapWarpReuse(CGameMode& mode)
         mode.m_world->m_itemList.clear();
     }
 
+    player->CancelRepeatedSkillAttackMotion();
+    player->CancelRollingCutterCast();
+    player->SetRollingCutterStatus(false);
+    player->RemoveEffectById(kRagEffectRollingCutterCast);
+    player->m_hundredSpearCast = {};
+    player->m_sonicBlowCast = {};
+    player->m_crossImpactCast = {};
     player->m_targetGid = 0;
     player->m_proceedTargetGid = 0;
     player->m_zoom = 1.0f;
@@ -3840,6 +3858,7 @@ constexpr u8 kNotifyActMultiHitEndure = 9;
 constexpr u8 kNotifyActCriticalDamage = 10;
 constexpr u8 kNotifyActLuckyDodge = 11;
 constexpr u8 kNotifyActMultiHitCriticalDamage = 13;
+constexpr u8 kAutospellProcDamageFlag = 0x80;
 constexpr int kDefaultAttackMotionTime = 1440;
 constexpr int kDefaultSkillMotionTime = 450;
 constexpr u32 kRefDoubleAttackTermMs = 200;
@@ -3858,6 +3877,21 @@ constexpr u32 kSoulStrikeFirstImpactMs = 240;
 bool UsesSoulStrikeProjectiles(u16 skillId)
 {
     return skillId == kSkillIdSoulStrike || skillId == kSkillIdDarkStrike;
+}
+
+bool UsesAutospellProcPresentation(u16 skillId)
+{
+    switch (skillId) {
+    case kSkillIdSoulStrike:
+    case kSkillIdDarkStrike:
+    case 14: // Cold Bolt
+    case 19: // Fire Bolt
+    case 20: // Lightning Bolt
+    case 839: // Earth Bolt
+        return true;
+    default:
+        return false;
+    }
 }
 
 struct ScheduledAttackHit {
@@ -4141,23 +4175,73 @@ void SpawnSkillArrowProjectiles(CGameMode& mode, const CGameActor* sourceActor,
     }
 }
 
-void SpawnVulcanArrowShots(u16 skillId, CGameActor* sourceActor, const vector3d& targetPos,
-    u32 firstImpactDelayMs, const std::vector<u32>& hitDelays)
+void StartVulcanArrowPresentation(u16 skillId, CGameActor* sourceActor, CGameActor* targetActor,
+    const vector3d& targetPos, int attackMotionMs, u16 hitCount, u32 firstImpactDelayMs,
+    const std::vector<u32>& hitDelays)
 {
-    if (skillId != kSkillIdVulcanArrow || !sourceActor || !FindSkillEffectPresentation(kEffectIdRhythmShootingShot)) return;
+    if (skillId != kSkillIdVulcanArrow || !sourceActor) return;
 
     constexpr size_t shotCount = 9;
     constexpr int impactFrame = 8; // The last visible frame of the STR's main shot layer.
     const u32 hitIntervalMs = hitDelays.size() > 1 && hitDelays[1] >= hitDelays[0]
         ? hitDelays[1] - hitDelays[0] : kSkillHitNumberIntervalMs;
+    SkillAttackMotionTiming timing;
+    timing.intervalMs = hitIntervalMs;
+    timing.startTicks.reserve(shotCount);
+    const u32 now = timeGetTime();
+    bool launchShots = FindSkillEffectPresentation(kEffectIdRhythmShootingShot) != nullptr;
     u32 impactDelayMs = firstImpactDelayMs;
     for (size_t shot = 0; shot < shotCount; ++shot) {
         if (shot < hitDelays.size()) impactDelayMs = hitDelays[shot];
-        CRagEffect* effect = sourceActor->LaunchEffect(kEffectIdRhythmShootingShot);
-        if (!effect) return;
-        effect->SendMsg(effect, 14, reinterpret_cast<msgparam_t>(&targetPos), 0, 0);
-        effect->ScheduleStrImpact(impactFrame, impactDelayMs, hitIntervalMs);
+        u32 startTick = now + impactDelayMs;
+        if (launchShots) {
+            if (CRagEffect* effect = sourceActor->LaunchEffect(kEffectIdRhythmShootingShot)) {
+                effect->SendMsg(effect, 14, reinterpret_cast<msgparam_t>(&targetPos), 0, 0);
+                startTick = effect->ScheduleStrImpact(impactFrame, impactDelayMs, hitIntervalMs).value_or(startTick);
+            } else {
+                launchShots = false;
+            }
+        }
+        timing.startTicks.push_back(startTick);
         impactDelayMs += hitIntervalMs;
+    }
+    StartSkillSourceAnimation(sourceActor, &targetPos, attackMotionMs, skillId, targetActor, hitCount, 0, timing);
+}
+
+HitTimedMeleeCast* FindHitTimedMeleeCast(CGameActor* actor, u16 skillId)
+{
+    if (!actor) return nullptr;
+    switch (skillId) {
+    case kSkillIdHundredSpear: return &actor->m_hundredSpearCast;
+    case kSkillIdSonicBlow: return &actor->m_sonicBlowCast;
+    case kSkillIdCrossImpact: return &actor->m_crossImpactCast;
+    default: return nullptr;
+    }
+}
+
+void StartHitTimedMeleePresentation(u16 skillId, CGameActor* sourceActor, CGameActor* targetActor,
+    int attackMotionMs, u16 hitCount, u32 packetTick, const std::vector<u32>& hitDelays)
+{
+    HitTimedMeleeCast* cast = FindHitTimedMeleeCast(sourceActor, skillId);
+    if (!cast || !targetActor || cast->lastMotionTick == packetTick) return;
+
+    const u32 castTarget = cast->targetGid;
+    if (castTarget != 0 && castTarget != targetActor->m_gid) return;
+    cast->targetGid = 0;
+    cast->lastMotionTick = packetTick;
+
+    SkillAttackMotionTiming timing;
+    if (hitDelays.size() > 1 && hitDelays[1] > hitDelays[0]) {
+        timing.intervalMs = hitDelays[1] - hitDelays[0];
+        timing.startTicks.reserve(hitDelays.size());
+        const u32 now = timeGetTime();
+        for (u32 delay : hitDelays) {
+            timing.startTicks.push_back(now + delay);
+        }
+    }
+    StartSkillSourceAnimation(sourceActor, &targetActor->m_pos, attackMotionMs, skillId, targetActor, hitCount, 0, timing);
+    if (skillId == kSkillIdSonicBlow) {
+        sourceActor->LaunchEffect(kEffectIdSonicBlowCast);
     }
 }
 
@@ -4398,6 +4482,10 @@ CombatHitAudio ResolveCombatHitAudio(const PacketView& packet, CGameActor* sourc
         hit.longRange = (flags & 4) != 0;
         hit.element = packet.data[offhand ? 36 : 34];
         hit.weaponType = packet.data[offhand ? 37 : 35];
+        if (packet.packetId == kSkillDamageAudioPacket && (flags & kMagicSquaredHitAudioCountFlag) != 0) {
+            // Magic Squared puts its unbuffed count in the offhand element slot.
+            hit.magicSquaredHitAudioCount = packet.data[36];
+        }
         if (IsMeleeInstrumentHit(hit) && (flags & kMeleeInstrumentElementFlag) == 0) {
             // Older servers send the equipped arrow's element even for melee instrument hits.
             const SkillDamageAudio* skill = FindSkillDamageAudio(skillId);
@@ -4509,7 +4597,8 @@ void EmitElementalHitEffects(CGameActor* sourceActor, CGameActor* targetActor, u
 }
 
 std::vector<u32> EmitCombatNumbers(CGameActor* sourceActor, CGameActor* targetActor,
-    const std::vector<int>& hitDamages, u8 actionType, u32 impactDelayMs = 0, u32 numberDelayMs = 0)
+    const std::vector<int>& hitDamages, u8 actionType, u32 impactDelayMs = 0, u32 numberDelayMs = 0,
+    bool showFinalTotalOnly = false)
 {
     std::vector<u32> hitDelays;
     if (!targetActor || actionType == kNotifyActLuckyDodge) {
@@ -4517,7 +4606,8 @@ std::vector<u32> EmitCombatNumbers(CGameActor* sourceActor, CGameActor* targetAc
     }
     hitDelays.reserve(hitDamages.size());
     std::vector<DamageTotalUpdate> totalUpdates;
-    if (hitDamages.size() > 1) totalUpdates.reserve(hitDamages.size());
+    const bool showDamageTotal = showFinalTotalOnly || hitDamages.size() > 1;
+    if (showDamageTotal) totalUpdates.reserve(showFinalTotalOnly ? 1 : hitDamages.size());
     s64 totalDamage = 0;
     for (size_t hitIndex = 0; hitIndex < hitDamages.size(); ++hitIndex) {
         const int hitDamage = hitDamages[hitIndex];
@@ -4529,15 +4619,18 @@ std::vector<u32> EmitCombatNumbers(CGameActor* sourceActor, CGameActor* targetAc
         // Each damage notification is its own hit sequence. Serializing it
         // behind earlier attacks makes frequent autocasts accumulate latency;
         // these delays also control the spell's projectiles and hit audio.
-        const u32 displayDelayMs = EmitCombatNumber(sourceActor, targetActor, hitDamage, actionType,
-            impactDelayMs + numberDelayMs + static_cast<u32>(hitIndex) * intervalMs, false);
+        const u32 scheduledDelayMs = impactDelayMs + numberDelayMs + static_cast<u32>(hitIndex) * intervalMs;
+        const u32 displayDelayMs = showFinalTotalOnly && hitDamage > 0 ? scheduledDelayMs
+            : EmitCombatNumber(sourceActor, targetActor, hitDamage, actionType, scheduledDelayMs, false);
         // Audio, projectiles, and elemental effects retain their existing hit timing.
         hitDelays.push_back((std::max)(displayDelayMs, numberDelayMs) - numberDelayMs);
-        if (hitDamage > 0) {
+        if (hitDamage > 0 && showDamageTotal) {
             totalDamage += hitDamage;
-            if (hitDamages.size() > 1) {
-                const int totalValue = static_cast<int>((std::min)(totalDamage,
-                    static_cast<s64>((std::numeric_limits<int>::max)())));
+            const int totalValue = static_cast<int>((std::min)(totalDamage,
+                static_cast<s64>((std::numeric_limits<int>::max)())));
+            if (showFinalTotalOnly && !totalUpdates.empty()) {
+                totalUpdates.front().value = totalValue;
+            } else {
                 totalUpdates.push_back({ displayDelayMs, totalValue });
             }
         }
@@ -4565,12 +4658,13 @@ u16 ResolveDisplayedSkillHitCount(u16 skillId, u16 level, u16 div)
 }
 
 std::vector<u32> EmitCombatNumbers(CGameActor* sourceActor, CGameActor* targetActor,
-    int damage, u8 actionType, u16 hitCountRaw, u32 impactDelayMs = 0, u32 numberDelayMs = 0)
+    int damage, u8 actionType, u16 hitCountRaw, u32 impactDelayMs = 0, u32 numberDelayMs = 0,
+    bool showFinalTotalOnly = false)
 {
     std::vector<int> hitDamages;
     hitDamages.reserve((std::max)(1, static_cast<int>(hitCountRaw)));
     AppendCombatDamageHits(hitDamages, damage, hitCountRaw);
-    return EmitCombatNumbers(sourceActor, targetActor, hitDamages, actionType, impactDelayMs, numberDelayMs);
+    return EmitCombatNumbers(sourceActor, targetActor, hitDamages, actionType, impactDelayMs, numberDelayMs, showFinalTotalOnly);
 }
 
 void SpawnSoulStrikeProjectiles(CGameMode& mode, u16 skillId, CGameActor* sourceActor,
@@ -4624,7 +4718,14 @@ void EmitSkillImpactEffect(CGameActor* targetActor, u16 skillId, u32 delayMs)
         if (CRagEffect* effect = targetActor->LaunchEffect(effectId, vector3d{}, 0.0f)) effect->SetStartDelayMs(delayMs);
     };
     LuaSkillEffectInfo luaInfo;
-    if (g_buabridge.GetSkillEffectInfoBySkillId(static_cast<int>(skillId), &luaInfo) && !luaInfo.targetEffectIds.empty()) {
+    const bool hasLuaTargetEffects = g_buabridge.GetSkillEffectInfoBySkillId(static_cast<int>(skillId), &luaInfo)
+        && !luaInfo.targetEffectIds.empty();
+    if (skillId == kSkillIdSonicBlow && (!hasLuaTargetEffects
+        || std::find(luaInfo.targetEffectIds.begin(), luaInfo.targetEffectIds.end(), kEffectIdSonicBlowImpact)
+            == luaInfo.targetEffectIds.end())) {
+        launch(kEffectIdSonicBlowImpact);
+    }
+    if (hasLuaTargetEffects) {
         for (int effectId : luaInfo.targetEffectIds) {
             if (effectId > 0) {
                 launch(effectId);
@@ -4650,7 +4751,7 @@ void EmitSkillImpactEffect(CGameActor* targetActor, u16 skillId, u32 delayMs)
     case 58: launch(150); break;
     case 62: launch(149); break;
     case 79: launch(152); break;
-    case 136: launch(143); break;
+    case kSkillIdSonicBlow: launch(143); break;
     case 141: launch(129); break;
     case 253: launch(245); break;
     case 2413: // WM_METALICSOUND / custom BA_METALLICSOUND
@@ -4689,6 +4790,13 @@ void EmitSkillImpactEffects(CGameActor* targetActor, u16 skillId, u16 hitCountRa
     }
 }
 
+bool CombatHitCausesFlinch(int attackedMT, int damage, u8 actionType)
+{
+    return damage > 0 && attackedMT > 0
+        && actionType != kNotifyActEndureDamage && actionType != kNotifyActMultiHitEndure
+        && actionType != kNotifyActLuckyDodge;
+}
+
 void QueueCombatHitReaction(CGameActor* sourceActor, CGameActor* targetActor, int attackedMT, int damage,
     u8 actionType, u32 delayMs)
 {
@@ -4704,8 +4812,7 @@ void QueueCombatHitReaction(CGameActor* sourceActor, CGameActor* targetActor, in
     // Preserve hit/miss detection. Keep damageKind zero because skill numbers
     // are emitted separately by the packet handler.
     hitInfo.damage = damage;
-    hitInfo.damageDestX = targetActor->m_pos.x;
-    hitInfo.damageDestZ = targetActor->m_pos.z;
+    hitInfo.causesFlinch = CombatHitCausesFlinch(attackedMT, damage, actionType);
     // Skill audio is scheduled separately at the damage-number cadence.
     hitInfo.playHitSound = false;
 
@@ -4718,7 +4825,8 @@ void QueueTimedAttackHit(CGameActor* sourceActor,
     int damage,
     u8 actionType,
     u32 queueTime,
-    const CombatHitAudio& hitAudio)
+    const CombatHitAudio& hitAudio,
+    bool showDamageNumber = true)
 {
     if (!targetActor) {
         return;
@@ -4730,14 +4838,14 @@ void QueueTimedAttackHit(CGameActor* sourceActor,
     hitInfo.message = ResolveQueuedCombatMessage(actionType);
     hitInfo.attackedMotionTime = attackedMT;
     hitInfo.damage = damage < 0 ? -damage : damage;
+    hitInfo.showDamageNumber = showDamageNumber;
     if (damage != 0) {
         const u8 numberActionType = actionType == kNotifyActMultiHitCriticalDamage
             ? kNotifyActCriticalDamage : actionType;
         hitInfo.damageColor = ResolveCombatNumberColor(sourceActor, *targetActor, damage, numberActionType);
         hitInfo.damageKind = ResolveCombatNumberKind(damage, numberActionType);
     }
-    hitInfo.damageDestX = targetActor->m_pos.x;
-    hitInfo.damageDestZ = targetActor->m_pos.z;
+    hitInfo.causesFlinch = CombatHitCausesFlinch(attackedMT, damage, actionType);
     if (actionType != kNotifyActLuckyDodge) {
         hitInfo.hitAudio = hitAudio;
         hitInfo.playHitSound = damage > 0;
@@ -4763,6 +4871,41 @@ void QueueAttackHitReactions(CGameActor* sourceActor,
             now + scheduledHit.delayMs,
             ResolveCombatHitAudio(packet, sourceActor, 0, scheduledHit.offhand));
     }
+}
+
+void PresentMultiHitBowAttack(CGameMode& mode, CGameActor* sourceActor, CGameActor* targetActor,
+    int attackMT, int attackedMT, int damage, u16 hitCount, u8 actionType, const CombatHitAudio& hitAudio)
+{
+    std::vector<int> hitDamages;
+    hitDamages.reserve(hitCount);
+    AppendCombatDamageHits(hitDamages, damage, hitCount);
+
+    const float travelFrames = ResolveRefProjectileTravelFrames(sourceActor->m_pos, targetActor->m_pos);
+    const u32 flightMs = static_cast<u32>(std::ceil(travelFrames * kWorldProjectileFrameMs));
+    const u32 firstHitMs = (std::max)(ResolveAttackImpactDelayMs(*sourceActor), flightMs);
+    // Fit the volley into the attack cadence so the total can finish before the next volley.
+    const u32 spacingMs = static_cast<u32>(std::clamp(attackMT / hitCount,
+        static_cast<int>(kWorldProjectileFrameMs), static_cast<int>(kSkillHitNumberIntervalMs)));
+    const u32 now = timeGetTime();
+    std::vector<u32> hitDelays;
+    std::vector<DamageTotalUpdate> totalUpdates;
+    hitDelays.reserve(hitCount);
+    totalUpdates.reserve(hitCount);
+    int damageTotal = 0;
+    for (int hitDamage : hitDamages) {
+        const u32 delayMs = firstHitMs + static_cast<u32>(hitDelays.size()) * spacingMs;
+        hitDelays.push_back(delayMs);
+        if (hitDamage > 0) {
+            damageTotal += hitDamage;
+            totalUpdates.push_back({delayMs, damageTotal});
+            QueueTimedAttackHit(sourceActor, targetActor, attackedMT, hitDamage, actionType,
+                now + delayMs, hitAudio, false);
+        }
+    }
+
+    targetActor->QueueDamageTotal(sourceActor, std::move(totalUpdates), actionType == kNotifyActMultiHitCriticalDamage);
+    SpawnSkillArrowProjectiles(mode, sourceActor, targetActor->m_pos, targetActor->m_gid,
+        travelFrames, hitCount, hitDelays, nullptr);
 }
 
 void FaceActorTowardTarget(CGameActor* actor, CGameActor* target)
@@ -4807,20 +4950,6 @@ void FaceActorTowardPosition(CGameActor* actor, const vector3d& targetPos)
     }
 }
 
-void StopActorMovementForAction(CGameActor* actor)
-{
-    if (!actor) {
-        return;
-    }
-
-    actor->m_isMoving = 0;
-    actor->m_path.Reset();
-    actor->m_moveStartPos = actor->m_pos;
-    actor->m_moveEndPos = actor->m_pos;
-    actor->m_moveStartTime = 0;
-    actor->m_moveEndTime = 0;
-}
-
 CGameActor* EnsureRuntimeActor(CGameMode& mode, u32 gid, bool preferPc);
 bool IsLikelyPlayerGid(u32 gid);
 
@@ -4828,7 +4957,8 @@ CGameActor* ResolveCombatActor(CGameMode& mode, u32 actorId, bool preferPc)
 {
     if (mode.m_world && mode.m_world->m_player) {
         CPlayer* player = mode.m_world->m_player;
-        if (actorId == g_session.m_aid || actorId == g_session.m_gid || actorId == player->m_gid) {
+        if (actorId == g_session.m_aid || actorId == g_session.m_gid
+            || actorId == player->m_gid || actorId == 0u - player->m_gid) {
             return player;
         }
     }
@@ -4841,9 +4971,10 @@ void StartAttackAnimation(CGameActor* actor, CGameActor* target, int attackMT)
         return;
     }
 
+    actor->CancelRepeatedSkillAttackMotion();
     actor->m_isSitting = 0;
     actor->m_targetGid = target ? target->m_gid : 0;
-    StopActorMovementForAction(actor);
+    actor->StopWalking();
     FaceActorTowardTarget(actor, target);
     actor->SetModifyFactorOfmotionSpeed(attackMT);
     DbgLog("[ActorTrace2] attack before actor=%p gid=%u state=%d base=%d cur=%d motion=%d isPc=%d isCPc=%d target=%u attackMT=%d roty=%.1f\n",
@@ -4889,9 +5020,10 @@ void StartPickupAnimation(CGameMode& mode, CGameActor* actor, u32 objectAid)
         return;
     }
 
+    actor->CancelRepeatedSkillAttackMotion();
     actor->m_isSitting = 0;
     actor->m_targetGid = 0;
-    StopActorMovementForAction(actor);
+    actor->StopWalking();
 
     for (CItem* item : mode.m_world->m_itemList) {
         if (!item || item->m_aid != objectAid) {
@@ -4956,7 +5088,8 @@ void StartSitStandAnimation(CGameActor* actor, bool sitting)
         return;
     }
 
-    StopActorMovementForAction(actor);
+    actor->CancelRepeatedSkillAttackMotion();
+    actor->StopWalking();
     actor->m_targetGid = 0;
     actor->m_attackMotion = -1.0f;
     actor->m_isSitting = sitting ? 1 : 0;
@@ -5067,10 +5200,16 @@ void HandleSkillFailAck(CGameMode& mode, const PacketView& packet)
 
     const u16 skillId = ReadLE16(packet.data + 2);
     if (skillId == kSkillIdSummonElementalSpheres) g_session.CancelElementalSphereSkillRequest();
+    if (HitTimedMeleeCast* cast = FindHitTimedMeleeCast(mode.m_world ? mode.m_world->m_player : nullptr, skillId)) {
+        cast->targetGid = 0;
+    }
     if (CPlayer* player = mode.m_world ? mode.m_world->m_player : nullptr;
         player && skillId != 0 && player->m_localCastCompletionSkillId == skillId) {
         player->m_localCastCompletionSkillId = 0;
         player->CancelCastingEffects();
+    }
+    if (skillId == kSkillIdRollingCutter && mode.m_world && mode.m_world->m_player) {
+        mode.m_world->m_player->CancelRollingCutterCast();
     }
     if (skillId == 2016 && mode.m_world && mode.m_world->m_player) {
         mode.m_world->m_player->m_vigorEffectSuppressUntilTick = 0;
@@ -5145,8 +5284,6 @@ void HandleActorActionNotify(CGameMode& mode, const PacketView& packet)
     if (attackMT == 0) {
         attackMT = kDefaultAttackMotionTime;
     }
-    (void)attackedMT;
-
     mode.m_aidList[srcGid] = GetTickCount();
     if (dstGid != 0) {
         mode.m_aidList[dstGid] = GetTickCount();
@@ -5215,21 +5352,39 @@ void HandleActorActionNotify(CGameMode& mode, const PacketView& packet)
         return;
     }
 
+    if (sourceActor == targetActor && leftDamage == 0) {
+        const CombatHitAudio hitAudio = ResolveCombatHitAudio(packet, sourceActor, 0, false);
+        QueueTimedAttackHit(sourceActor, targetActor, attackedMT, damage, actionType, timeGetTime(), hitAudio);
+        return;
+    }
+
     StartAttackAnimation(sourceActor, targetActor, attackMT);
-    SpawnAttackProjectile(mode, sourceActor, targetActor);
+    const u16 repeatHitCount = ResolveAttackRepeatHitCount(actionType, div);
+    // Typhoon Flow reports one normal bow attack with the whole volley's hit count.
+    const bool canPlayBowVolley = mode.m_world && targetActor && damage > 0 && leftDamage == 0 && repeatHitCount > 1;
+    const CombatHitAudio bowHitAudio = canPlayBowVolley ? ResolveCombatHitAudio(packet, sourceActor) : CombatHitAudio{};
+    size_t scheduledHitCount = 0;
+    if (canPlayBowVolley && bowHitAudio.player && bowHitAudio.weaponType == 11) {
+        PresentMultiHitBowAttack(mode, sourceActor, targetActor, attackMT, attackedMT, damage,
+            repeatHitCount, actionType, bowHitAudio);
+        scheduledHitCount = repeatHitCount;
+    } else {
+        SpawnAttackProjectile(mode, sourceActor, targetActor);
+        const std::vector<ScheduledAttackHit> scheduledHits = ResolveAttackHitSchedule(*sourceActor, damage, leftDamage, div, actionType);
+        QueueAttackHitReactions(sourceActor, targetActor, attackedMT, scheduledHits, actionType, packet);
+        scheduledHitCount = scheduledHits.size();
+    }
     DbgLog("[GameMode] act notify stage=started src=%u action=%d motionSpeed=%.3f atkMotion=%.1f\n",
         srcGid,
         sourceActor->m_curAction,
         sourceActor->m_motionSpeed,
         sourceActor->m_attackMotion);
-    const std::vector<ScheduledAttackHit> scheduledHits = ResolveAttackHitSchedule(*sourceActor, damage, leftDamage, div, actionType);
-    QueueAttackHitReactions(sourceActor, targetActor, attackedMT, scheduledHits, actionType, packet);
     DbgLog("[GameMode] act notify stage=number src=%u dst=%u dmg=%d left=%d hits=%u\n",
         srcGid,
         dstGid,
         damage,
         leftDamage,
-        static_cast<unsigned int>(scheduledHits.size()));
+        static_cast<unsigned int>(scheduledHitCount));
 
     DbgLog("[GameMode] act notify opcode=0x%04X src=%u dst=%u type=%u attackMT=%d attackedMT=%d dmg=%d left=%d div=%u action=%d motionSpeed=%.3f atkMotion=%.1f\n",
         packet.packetId,
@@ -5492,7 +5647,7 @@ int ResolveSkillVisibleEffectId(u16 skillId, const UseSkillPacketInfo& packetInf
     case 112: return 103;
     case 113: return 128;
     case 114: return 104;
-    case 139: return 126;
+    case kSkillIdPoisonReact: return 126;
     case 155: return 311;
     case 157: return 169;
     case 215: return 269;
@@ -5591,7 +5746,7 @@ void MaybeStartGrimtoothSourcePresentation(CGameActor* sourceActor, u32 srcGid, 
 }
 
 void StartSkillSourceAnimation(CGameActor* actor, const vector3d* targetPos, int attackMotionMs,
-    u16 skillId, CGameActor* targetActor, u16 hitCount, u16 skillLevel)
+    u16 skillId, CGameActor* targetActor, u16 hitCount, u16 skillLevel, const SkillAttackMotionTiming& repeatTiming)
 {
     if (!actor) {
         return;
@@ -5631,17 +5786,33 @@ void StartSkillSourceAnimation(CGameActor* actor, const vector3d* targetPos, int
 
     // Repeated impacts that skip the source presentation also preserve an
     // in-progress cast's effects, movement, facing, and casting bar.
+    // Hundred Spear can trigger Spear Cannon without a new cast acknowledgement.
+    if (skillId != kSkillIdSpearCannon || !actor->YieldRepeatedSkillAttackMotion(kSkillIdHundredSpear)) {
+        actor->CancelRepeatedSkillAttackMotion();
+    }
     ClearAttachedSkillEffects(actor,
         skillId == kSkillIdGrimtooth ? static_cast<int>(kEffectIdGrimtooth) : -1);
     actor->m_isSitting = 0;
     actor->m_targetGid = 0;
-    StopActorMovementForAction(actor);
-    if (targetPos) {
-        FaceActorTowardPosition(actor, *targetPos);
+    // These skills use the legacy effect and sound tables.
+    const bool legacyRepeatedMotion = skillId == kSkillIdSonicBlow || skillId == kSkillIdCrossImpact;
+    const int repeatCount = legacyRepeatedMotion ? 8 : (presentation ? presentation->attackMotionRepeats : 0);
+    const bool repeatAttackMotion = repeatCount > 0 && targetPos;
+    if (!repeatAttackMotion) {
+        actor->StopWalking();
+        if (targetPos) {
+            FaceActorTowardPosition(actor, *targetPos);
+        }
     }
     actor->SendMsg(actor, 83, 0, 0, 0);
     const int durationMs = attackMotionMs > 0 ? attackMotionMs : kDefaultSkillMotionTime;
-    if (actor->m_isPc != 0 && (skillId == kSkillIdAcousticRythm || skillId == kSkillIdBattleDrums
+    if (repeatAttackMotion) {
+        SkillAttackMotionTiming timing = repeatTiming;
+        if (timing.intervalMs == 0) timing.intervalMs = kSkillHitNumberIntervalMs;
+        actor->StartRepeatedSkillAttackMotion(skillId, targetActor ? targetActor->m_gid : 0, *targetPos,
+            repeatCount, legacyRepeatedMotion ? 1 : presentation->attackMotionResumeRange,
+            legacyRepeatedMotion || presentation->attackMotionRequiresRange, std::move(timing));
+    } else if (actor->m_isPc != 0 && (skillId == kSkillIdAcousticRythm || skillId == kSkillIdBattleDrums
             || skillId == kSkillIdMoonlightSonata || skillId == kSkillIdPaganParty
             || skillId == kSkillIdImpressiveRiff || skillId == kSkillIdMagicStrings
             || skillId == kSkillIdDeepSleepLullaby)) {
@@ -5950,9 +6121,11 @@ public:
           m_playDelays(std::move(playDelays)), m_startTick(timeGetTime()) {}
 
     CScheduledSkillSounds(CGameActor* target, const vector3d& position, const CombatHitAudio& hitAudio,
-        std::vector<u32> playDelays, std::string skillHitWavPath = {}, u16 skillId = 0)
+        std::vector<u32> playDelays, std::string skillHitWavPath = {}, u16 skillId = 0,
+        const char* singleElementWave = nullptr, bool elementWaveAlreadyScheduled = false)
         : m_target(target), m_position(position), m_wavPath(std::move(skillHitWavPath)),
           m_hitAudio(hitAudio), m_combatHit(true), m_skillId(skillId),
+          m_singleElementWave(singleElementWave), m_elementWaveAlreadyScheduled(elementWaveAlreadyScheduled),
           m_playDelays(std::move(playDelays)), m_startTick(timeGetTime()) {}
 
     u8 OnProcess() override
@@ -5963,8 +6136,12 @@ public:
             if (m_combatHit) {
                 const u32 randomValue = static_cast<u32>(std::rand());
                 const auto hitWaves = CombatHitWaves(m_hitAudio, randomValue, m_skillId);
+                const char* suppressedElementWave = (m_nextPlay > 0 || m_elementWaveAlreadyScheduled)
+                    ? m_singleElementWave : nullptr;
                 for (const char* wave : hitWaves) {
-                    if (wave) TryPlayEffectWaveAtPosition(m_position, wave);
+                    if (wave && (!suppressedElementWave || std::strcmp(wave, suppressedElementWave) != 0)) {
+                        TryPlayEffectWaveAtPosition(m_position, wave);
+                    }
                 }
                 // Preserve explicitly authored per-hit skill audio alongside
                 // the replacement impact, without doubling an identical WAV.
@@ -6000,6 +6177,8 @@ private:
     CombatHitAudio m_hitAudio;
     bool m_combatHit = false;
     u16 m_skillId = 0;
+    const char* m_singleElementWave = nullptr;
+    bool m_elementWaveAlreadyScheduled = false;
     std::vector<u32> m_playDelays;
     u32 m_startTick;
     size_t m_nextPlay = 0;
@@ -6030,7 +6209,8 @@ static bool PlayConfiguredSkillSound(u16 skillId, SkillSoundPresentation::Trigge
 
 static void PlaySkillDamageSounds(CGameMode& mode, u16 skillId, CGameActor* sourceActor,
     CGameActor* targetActor, const vector3d& position, int damage, u8 actionType,
-    std::vector<u32> hitDelays, const CombatHitAudio& hitAudio, bool positionDamage = false)
+    std::vector<u32> hitDelays, const CombatHitAudio& hitAudio, bool positionDamage = false,
+    bool playElementImpactOnce = false)
 {
     // Skill audio keeps its existing trigger and timing. Only the generic
     // damage impact below is replaced by the weapon/element recipe.
@@ -6040,6 +6220,9 @@ static void PlaySkillDamageSounds(CGameMode& mode, u16 skillId, CGameActor* sour
         || hitDelays.empty()) return;
     const SkillPresentation* presentation = FindSkillPresentation(skillId);
     if (presentation && (presentation->passive || !presentation->hitSoundEnabled)) return;
+    if (hitAudio.magicSquaredHitAudioCount > 0 && hitAudio.magicSquaredHitAudioCount < hitDelays.size()) {
+        hitDelays.resize(hitAudio.magicSquaredHitAudioCount);
+    }
     if (UsesDedicatedMagicHitAudio(skillId, hitAudio, hitDelays.size())) {
         // Dedicated single-impact spells can supply their own per-hit WAV.
         if (!playedSkillSound && presentation && !presentation->hitWavPath.empty()) {
@@ -6068,9 +6251,15 @@ static void PlaySkillDamageSounds(CGameMode& mode, u16 skillId, CGameActor* sour
         hitDelays[hitIndex] = delayMs;
         previousDelayMs = delayMs;
     }
+    const char* singleElementWave = playElementImpactOnce && hitAudio.kind == CombatDamageKind::Magic
+        ? CombatElementWave(hitAudio.element) : nullptr;
+    // Fire Bolt already schedules its elemental WAV through its damage sound.
+    const SkillSoundPresentation* configuredSound = singleElementWave && playedSkillSound
+        ? FindSkillSoundPresentation(skillId) : nullptr;
+    const bool elementWaveAlreadyScheduled = configuredSound && configuredSound->wavPath == singleElementWave;
     mode.m_world->m_gameObjectList.push_back(new CScheduledSkillSounds(positionDamage ? nullptr : targetActor,
         position, hitAudio, std::move(hitDelays), presentation ? presentation->hitWavPath : std::string{},
-        skillId));
+        skillId, singleElementWave, elementWaveAlreadyScheduled));
 }
 
 // EzStr world effects do not emit audio from keyframes; timed casts no longer attach begin-spell STR (which
@@ -6272,6 +6461,17 @@ void HandleSkillCastAck(CGameMode& mode, const PacketView& packet)
         ? targetActor->m_pos
         : ResolveSkillCellWorldPosition(mode.m_world, cellX, cellY);
 
+    sourceActor->CancelRepeatedSkillAttackMotion();
+    if (skillId == kSkillIdRollingCutter) sourceActor->BeginRollingCutterCast();
+    else sourceActor->CancelRollingCutterCast();
+    sourceActor->m_hundredSpearCast.targetGid = 0;
+    sourceActor->m_sonicBlowCast.targetGid = 0;
+    sourceActor->m_crossImpactCast.targetGid = 0;
+    if (HitTimedMeleeCast* cast = FindHitTimedMeleeCast(sourceActor, skillId)) {
+        cast->targetGid = targetActor ? targetActor->m_gid : 0;
+        cast->lastMotionTick.reset();
+    }
+    sourceActor->StopWalking();
     const SkillPresentation* presentation = FindSkillPresentation(skillId);
     if (presentation && !presentation->sourcePresentation) return;
 
@@ -6364,7 +6564,6 @@ void HandleSkillCastAck(CGameMode& mode, const PacketView& packet)
     const bool frozenCast = !useConfiguredCastMotion && (skillId == 57 || skillId == 62);
 
     sourceActor->m_isSitting = 0;
-    StopActorMovementForAction(sourceActor);
     FaceActorTowardPosition(sourceActor, targetPos);
 
     if (frozenCast) {
@@ -6503,12 +6702,17 @@ void HandleSkillDamageNotify(CGameMode& mode, const PacketView& packet)
             damage,
             static_cast<unsigned int>(actionType));
         MaybeStartGrimtoothSourcePresentation(sourceActor, srcGid, targetActor->m_pos);
-    } else if (skillId != kSkillIdSevereRainstorm && skillId != kSkillIdSevereRainstormMelee) {
+    } else if (skillId != kSkillIdSevereRainstorm && skillId != kSkillIdSevereRainstormMelee
+        && !FindHitTimedMeleeCast(sourceActor, skillId)
+        && (skillId != kSkillIdVulcanArrow || damage == kSkillAnimationOnlyDamage)
+        && (skillId != kSkillIdPoisonReact || !FindSkillPresentation(skillId))) {
+        // Poison React's configured caster effect plays on its self-targeted completion.
         StartSkillSourceAnimation(sourceActor, &targetActor->m_pos, attackMT, skillId, targetActor, displayHitCount);
     }
     // Area skills such as Ignition Break send this marker to animate the
     // caster even without victims. A hit reaction here interrupts that action.
     if (damage == kSkillAnimationOnlyDamage) {
+        if (sourceActor && skillId == kSkillIdRollingCutter) sourceActor->BeginRollingCutterCast();
         DbgLog("[GameMode] skill animation only opcode=0x%04X src=%u dst=%u skill=%u level=%u div=%u\n",
             packet.packetId,
             srcGid,
@@ -6531,18 +6735,23 @@ void HandleSkillDamageNotify(CGameMode& mode, const PacketView& packet)
     const u32 impactDelayMs = UsesSoulStrikeProjectiles(skillId) ? kSoulStrikeFirstImpactMs : arrowImpactDelayMs;
     const SkillPresentation* presentation = FindSkillPresentation(skillId);
     const u32 numberDelayMs = presentation ? static_cast<u32>(presentation->damageNumberDelayMs) : 0;
+    const bool useAutospellProcPresentation = hasHitAudio && (packet.data[33] & kAutospellProcDamageFlag) != 0
+        && UsesAutospellProcPresentation(skillId);
     std::vector<u32> hitDelays = EmitCombatNumbers(sourceActor, targetActor, damage, actionType, displayHitCount,
-        impactDelayMs, numberDelayMs);
+        impactDelayMs, numberDelayMs, useAutospellProcPresentation);
     if (UsesSoulStrikeProjectiles(skillId)) {
         SpawnSoulStrikeProjectiles(mode, skillId, sourceActor, targetActor, targetActor->m_pos,
             displayHitCount, hitDelays);
     }
     SpawnSkillArrowProjectiles(mode, sourceActor, targetActor->m_pos, targetActor->m_gid,
         arrowTravelFrames, displayHitCount, hitDelays, presentation);
-    SpawnVulcanArrowShots(skillId, sourceActor, targetActor->m_pos, impactDelayMs, hitDelays);
+    StartVulcanArrowPresentation(skillId, sourceActor, targetActor, targetActor->m_pos, attackMT,
+        displayHitCount, impactDelayMs, hitDelays);
+    StartHitTimedMeleePresentation(skillId, sourceActor, targetActor, attackMT,
+        displayHitCount, ReadLE32(packet.data + 12), hitDelays);
     EmitElementalHitEffects(sourceActor, targetActor, skillId, damage, actionType, hitDelays, hitAudio);
     PlaySkillDamageSounds(mode, skillId, sourceActor, targetActor, targetActor->m_pos,
-        damage, actionType, std::move(hitDelays), hitAudio);
+        damage, actionType, std::move(hitDelays), hitAudio, false, useAutospellProcPresentation);
 
     DbgLog("[GameMode] skill damage opcode=0x%04X src=%u dst=%u skill=%u level=%u damage=%d div=%u type=%u kind=%d element=%d\n",
         packet.packetId,
@@ -6605,7 +6814,10 @@ void HandleSkillDamagePositionNotify(CGameMode& mode, const PacketView& packet)
                 cellX,
                 cellY);
             MaybeStartGrimtoothSourcePresentation(sourceActor, srcGid, impactPos);
-        } else if (skillId != kSkillIdSevereRainstorm && skillId != kSkillIdSevereRainstormMelee) {
+        } else if (skillId != kSkillIdSevereRainstorm && skillId != kSkillIdSevereRainstormMelee
+            && !FindHitTimedMeleeCast(sourceActor, skillId)
+            && (skillId != kSkillIdVulcanArrow || damage == kSkillAnimationOnlyDamage)
+            && (skillId != kSkillIdPoisonReact || !FindSkillPresentation(skillId))) {
             StartSkillSourceAnimation(sourceActor, &impactPos, attackMT, skillId, targetActor, displayHitCount);
         }
     }
@@ -6645,7 +6857,10 @@ void HandleSkillDamagePositionNotify(CGameMode& mode, const PacketView& packet)
     }
     SpawnSkillArrowProjectiles(mode, sourceActor, arrowTargetPos, targetActor ? targetActor->m_gid : 0,
         arrowTravelFrames, displayHitCount, hitDelays, presentation);
-    SpawnVulcanArrowShots(skillId, sourceActor, arrowTargetPos, impactDelayMs, hitDelays);
+    StartVulcanArrowPresentation(skillId, sourceActor, targetActor, arrowTargetPos, attackMT,
+        displayHitCount, impactDelayMs, hitDelays);
+    StartHitTimedMeleePresentation(skillId, sourceActor, targetActor, attackMT,
+        displayHitCount, ReadLE32(packet.data + 12), hitDelays);
 
     EmitGroundSkillEffects(mode, skillId, level, impactPos, displayHitCount);
     EmitElementalHitEffects(sourceActor, targetActor, skillId, damage, actionType, hitDelays, hitAudio);
@@ -6844,6 +7059,9 @@ void HandleSkillNoDamageNotify(CGameMode& mode, const PacketView& packet)
         sourceActor->RemoveEffectById(kRagEffectLeaderOfThePack);
         sourceActor->LaunchEffect(kRagEffectLeaderOfThePack);
     }
+    if (sourceActor && sourceActor == targetActor && result != 0 && skillId == kSkillIdRollingCutter) {
+        sourceActor->FinishRollingCutterCast();
+    }
 
     if (targetActor && result != 0 && skillId == kSkillIdHeal) {
         EmitRecoveryNumber(sourceActor, targetActor, levelOrAmount, kRecoveryHpNumberColor);
@@ -6890,7 +7108,9 @@ void HandleSkillNoDamageNotify(CGameMode& mode, const PacketView& packet)
             && std::exchange(targetActor->m_windmillPoemSelfEffectPlayed, true);
         // Elemental attack notifications target the summoner; their damage packets
         // identify the victim. Soul Burn also supplies its target effects with damage.
+        // Poison React's self-targeted completion confirms the caster effect only.
         if (!repeatedWindmillPoemSelfNotify && skillId != kSkillIdSoulBurn
+            && !(skillId == kSkillIdPoisonReact && srcGid == dstGid)
             && skillId != kSkillIdWargSlash && skillId != kSkillIdWargCrunch
             && skillId != kSkillIdFalconBlitzBeat && skillId != kSkillIdFalconAssaultAttack
             && skillId != kSkillIdElementalIcicle
@@ -7563,7 +7783,7 @@ int ScoreLegacyActorState(const RuntimeActorState& state, bool hasObjectType)
 }
 
 void UpdateRuntimeActorPosition(CGameMode& mode, u32 gid, int tileX, int tileY, int srcX = -1, int srcY = -1);
-void ApplyRuntimeActorFixPosition(CGameMode& mode, u32 gid, int tileX, int tileY);
+void ApplyRuntimeActorFixPosition(CGameMode& mode, u32 gid, int tileX, int tileY, bool preserveAction = false);
 
     bool FindActivePathSegmentForPacketView(const CPathInfo& path, u32 now, size_t* outStartIndex)
     {
@@ -7754,7 +7974,7 @@ CGameActor* FindRuntimeActorForVanish(CGameMode& mode, u32 gid)
 
 void BeginActorDeath(CGameMode& mode, CGameActor& actor, u32 gid)
 {
-    actor.m_isVisible = 1;
+    actor.m_isVisible = !actor.IsHiding();
     actor.m_vanishTime = 0;
     actor.m_willBeDead = 0;
     actor.SendMsg(&actor, 28, 0, 0, 0);
@@ -7945,12 +8165,12 @@ void ApplyRuntimeActorState(CGameMode& mode, const RuntimeActorState& state)
     actor->m_roty = PacketDirToRotationDegrees(state.dir);
 
     if (state.hasPosition) {
-        mode.m_actorPosList[state.gid] = CellPos{state.tileX, state.tileY};
         if (state.positionIsFixed) {
             ApplyRuntimeActorFixPosition(mode, state.gid, state.tileX, state.tileY);
         } else {
             UpdateRuntimeActorPosition(mode, state.gid, state.tileX, state.tileY);
         }
+        mode.m_actorPosList[state.gid] = CellPos{state.tileX, state.tileY};
     }
 
     const bool localPlayer = IsLocalPlayerActor(mode, state.gid);
@@ -8111,7 +8331,7 @@ bool DecodeActorIdleOrSpawnPacket(const PacketView& packet, RuntimeActorState& o
             state.speed = ReadLE16(packet.data + 6 + shift);
             state.bodyState = ReadLE16(packet.data + 8 + shift);
             state.healthState = ReadLE16(packet.data + 10 + shift);
-            state.effectState = static_cast<int>(option != 0 ? option : opt3);
+            state.effectState = ResolveSnapshotEffectState(option, opt3);
             state.job = ReadLE16(packet.data + 14 + shift);
             state.hairStyle = ReadLE16(packet.data + 16 + shift);
             state.weapon = ReadLE16(packet.data + 18 + shift);
@@ -8198,7 +8418,7 @@ bool DecodeActorIdleOrSpawnPacket(const PacketView& packet, RuntimeActorState& o
         outState.speed = ReadLE16(packet.data + 9);
         outState.bodyState = ReadLE16(packet.data + 11);
         outState.healthState = ReadLE16(packet.data + 13);
-        outState.effectState = static_cast<int>(option != 0 ? option : opt3);
+        outState.effectState = ResolveSnapshotEffectState(option, opt3);
         outState.job = ReadLE16(packet.data + 19);
         outState.hairStyle = ReadLE16(packet.data + 21);
         outState.weapon = ReadLE16(packet.data + 23);
@@ -8281,7 +8501,7 @@ bool DecodeActorIdleOrSpawnPacket(const PacketView& packet, RuntimeActorState& o
     outState.speed = ReadLE16(packet.data + speedOffset);
     outState.bodyState = ReadLE16(packet.data + opt1Offset);
     outState.healthState = ReadLE16(packet.data + opt2Offset);
-    outState.effectState = static_cast<int>(option != 0 ? option : opt3);
+    outState.effectState = ResolveSnapshotEffectState(option, opt3);
     outState.pkState = packet.data[karmaOffset];
     outState.job = ReadLE16(packet.data + jobOffset);
     outState.hairStyle = ReadLE16(packet.data + hairStyleOffset);
@@ -8421,7 +8641,7 @@ bool DecodeActorWalkingPacket(const PacketView& packet, RuntimeActorState& outSt
         outState.speed = ReadLE16(packet.data + 9);
         outState.bodyState = ReadLE16(packet.data + 11);
         outState.healthState = ReadLE16(packet.data + 13);
-        outState.effectState = static_cast<int>(option != 0 ? option : opt3);
+        outState.effectState = ResolveSnapshotEffectState(option, opt3);
         outState.job = ReadLE16(packet.data + 19);
         outState.hairStyle = ReadLE16(packet.data + 21);
         outState.weapon = ReadLE16(packet.data + 23);
@@ -8479,7 +8699,7 @@ bool DecodeActorWalkingPacket(const PacketView& packet, RuntimeActorState& outSt
     outState.healthState = ReadLE16(packet.data + 11);
     const u32 option = ReadLE32(packet.data + 13);
     const u32 opt3 = ReadLE32(packet.data + 49);
-    outState.effectState = static_cast<int>(option != 0 ? option : opt3);
+    outState.effectState = ResolveSnapshotEffectState(option, opt3);
     outState.job = ReadLE16(packet.data + 17);
     outState.hairStyle = ReadLE16(packet.data + 19);
     outState.weapon = ReadLE16(packet.data + 21);
@@ -8635,6 +8855,7 @@ void HandleActorStateChange(CGameMode& mode, const PacketView& packet)
 
     const int oldEffectState = actor->m_effectState;
     const int oldBodyState = actor->m_bodyState;
+    const int oldHealthState = actor->m_healthState;
 
     actor->m_bodyState = bodyState;
     actor->m_healthState = healthState;
@@ -8645,6 +8866,18 @@ void HandleActorStateChange(CGameMode& mode, const PacketView& packet)
     };
     if (isStoneCurse(bodyState) && !isStoneCurse(oldBodyState)) {
         TryPlayEffectWaveAtPosition(actor->m_pos, "data\\wav\\_stonecurse.wav");
+    } else if (bodyState == kActorBodyStateStun && oldBodyState != kActorBodyStateStun) {
+        TryPlayEffectWaveAtPosition(actor->m_pos, "data\\wav\\effect\\_stun.wav");
+    }
+    if (bodyState != oldBodyState) {
+        if (bodyState == kActorBodyStateFreeze) {
+            TryPlayEffectWaveAtPosition(actor->m_pos, "data\\wav\\effect\\hunter_freezingtrap.wav");
+        } else if (oldBodyState == kActorBodyStateFreeze) {
+            actor->LaunchEffect(kRagEffectFrostbiteFinish);
+        }
+    }
+    if ((healthState & kActorHealthStateBlindMask) != 0 && (oldHealthState & kActorHealthStateBlindMask) == 0) {
+        TryPlayEffectWaveAtPosition(actor->m_pos, "data\\wav\\effect\\_blind.wav");
     }
     const bool localPlayer = IsLocalPlayerActor(mode, gid);
     if (localPlayer) {
@@ -8744,7 +8977,7 @@ void UpdateRuntimeActorPosition(CGameMode& mode, u32 gid, int tileX, int tileY, 
         return;
     }
 
-    actor->m_isVisible = 1;
+    actor->m_isVisible = !actor->IsHiding();
 
     const bool traceRemoteMove = actor->m_isPc == 0;
     const u32 clientTickNow = GetTickCount();
@@ -8812,7 +9045,7 @@ void UpdateRuntimeActorPosition(CGameMode& mode, u32 gid, int tileX, int tileY, 
     actor->m_isMoving = actor->m_moveEndTime > actor->m_moveStartTime;
     if (actor->m_isMoving) {
         actor->m_isSitting = 0;
-        actor->SetState(1);
+        actor->SetState(kGameActorWalkStateId);
         if (CPc* pcActor = dynamic_cast<CPc*>(actor)) {
             pcActor->m_headDir = 0;
             pcActor->InvalidateBillboard();
@@ -8863,14 +9096,14 @@ void UpdateRuntimeActorPosition(CGameMode& mode, u32 gid, int tileX, int tileY, 
     }
 }
 
-void ApplyRuntimeActorFixPosition(CGameMode& mode, u32 gid, int tileX, int tileY)
+void ApplyRuntimeActorFixPosition(CGameMode& mode, u32 gid, int tileX, int tileY, bool preserveAction)
 {
     CGameActor* actor = EnsureRuntimeActor(mode, gid);
     if (!actor) {
         return;
     }
 
-    actor->m_isVisible = 1;
+    actor->m_isVisible = !actor->IsHiding();
 
     actor->UnRegisterPos();
     actor->m_moveSrcX = tileX;
@@ -8891,53 +9124,10 @@ void ApplyRuntimeActorFixPosition(CGameMode& mode, u32 gid, int tileX, int tileY
     actor->m_moveEndTime = actor->m_moveStartTime;
     actor->m_isMoving = 0;
     actor->m_pos = actor->m_moveEndPos;
-    actor->SetState(0);
+    if (!preserveAction || actor->m_stateId == kGameActorWalkStateId) {
+        actor->SetState(0);
+    }
     actor->RegisterPos();
-}
-
-bool FindPathCellIndex(const CPathInfo& path, int tileX, int tileY, size_t* outIndex)
-{
-    if (!outIndex) {
-        return false;
-    }
-
-    for (size_t index = 0; index < path.m_cells.size(); ++index) {
-        if (path.m_cells[index].x == tileX && path.m_cells[index].y == tileY) {
-            *outIndex = index;
-            return true;
-        }
-    }
-
-    return false;
-}
-
-bool ShouldIgnoreRedundantLocalFixPosition(const CGameActor& actor, int tileX, int tileY, size_t* outFixIndex, size_t* outActiveIndex)
-{
-    if (!actor.m_isMoving || actor.m_path.m_cells.size() < 2) {
-        return false;
-    }
-
-    size_t fixIndex = 0;
-    if (!FindPathCellIndex(actor.m_path, tileX, tileY, &fixIndex)) {
-        return false;
-    }
-
-    size_t activeIndex = 0;
-    if (!FindActivePathSegmentForPacketView(actor.m_path, g_session.GetServerTime(), &activeIndex)) {
-        return false;
-    }
-
-    if (outFixIndex) {
-        *outFixIndex = fixIndex;
-    }
-    if (outActiveIndex) {
-        *outActiveIndex = activeIndex;
-    }
-
-    // Treat fixpos as correction only when it is meaningfully ahead of the
-    // client's current path progress. If the packet lands on or behind the
-    // current segment, keep local motion to avoid visible step-back jitter.
-    return fixIndex <= activeIndex + 1;
 }
 
 void RemoveRuntimeActor(CGameMode& mode, u32 gid)
@@ -9948,6 +10138,7 @@ void HandleActorMoveSkeleton(CGameMode& mode, const PacketView& packet)
     int sx = 0, sy = 0, dx = 0, dy = 0, sdir = 0, ddir = 0;
     DecodeSrcDst(packet.data + 6, sx, sy, dx, dy, sdir, ddir);
 
+    UpdateRuntimeActorPosition(mode, gid, dx, dy, sx, sy);
     mode.m_lastPcGid = gid;
     mode.m_aidList[gid] = GetTickCount();
     mode.m_actorPosList[gid] = CellPos{dx, dy};
@@ -9956,7 +10147,6 @@ void HandleActorMoveSkeleton(CGameMode& mode, const PacketView& packet)
         mode.m_attackChaseSourceCellX = dx;
         mode.m_attackChaseSourceCellY = dy;
     }
-    UpdateRuntimeActorPosition(mode, gid, dx, dy, sx, sy);
 }
 
 void HandleActorMoveUpdate(CGameMode& mode, const PacketView& packet)
@@ -10004,6 +10194,7 @@ void HandleActorMoveUpdate(CGameMode& mode, const PacketView& packet)
         }
     }
 
+    UpdateRuntimeActorPosition(mode, gid, dx, dy, sx, sy);
     mode.m_lastPcGid = gid;
     mode.m_aidList[gid] = GetTickCount();
     mode.m_actorPosList[gid] = CellPos{dx, dy};
@@ -10013,7 +10204,6 @@ void HandleActorMoveUpdate(CGameMode& mode, const PacketView& packet)
         mode.m_attackChaseSourceCellX = dx;
         mode.m_attackChaseSourceCellY = dy;
     }
-    UpdateRuntimeActorPosition(mode, gid, dx, dy, sx, sy);
 }
 
 void HandleSelfMoveAck(CGameMode& mode, const PacketView& packet)
@@ -10028,6 +10218,7 @@ void HandleSelfMoveAck(CGameMode& mode, const PacketView& packet)
     int sx = 0, sy = 0, dx = 0, dy = 0, cellX = 0, cellY = 0;
     DecodePos2MoveData(packet.data + 6, sx, sy, dx, dy, cellX, cellY);
 
+    UpdateRuntimeActorPosition(mode, g_session.m_gid, dx, dy, sx, sy);
     mode.m_lastPcGid = g_session.m_gid;
     mode.m_aidList[g_session.m_gid] = GetTickCount();
     mode.m_actorPosList[g_session.m_gid] = CellPos{dx, dy};
@@ -10037,7 +10228,6 @@ void HandleSelfMoveAck(CGameMode& mode, const PacketView& packet)
     if (mode.m_world && mode.m_world->m_player) {
         mode.m_world->m_player->m_isWaitingMoveAck = 0;
     }
-    UpdateRuntimeActorPosition(mode, g_session.m_gid, dx, dy, sx, sy);
 }
 
 void HandleActorSetPosition(CGameMode& mode, const PacketView& packet)
@@ -10051,40 +10241,27 @@ void HandleActorSetPosition(CGameMode& mode, const PacketView& packet)
         return;
     }
 
-    // Ref switch case 136 (0x88): direct actor position update with short x/y.
+    // ZC_STOPMOVE (0x0088) and ZC_HIGHJUMP (0x01FF) carry an authoritative cell.
     if (!packet.data || packet.packetLength < 10) {
         return;
     }
 
-    const u32 gid = ReadLE32(packet.data + 2);
+    // A disguise sends a separate stop to the local player using a negated ID.
+    const u32 packetGid = ReadLE32(packet.data + 2);
+    const u32 gid = IsLocalActorId(0u - packetGid) ? g_session.m_gid : packetGid;
     const int x = static_cast<s16>(ReadLE16(packet.data + 6));
     const int y = static_cast<s16>(ReadLE16(packet.data + 8));
-
-    CGameActor* actor = EnsureRuntimeActor(mode, gid);
-    if (!actor) {
-        return;
-    }
-
-    if (IsLocalPlayerActor(mode, gid)) {
-        size_t fixIndex = 0;
-        size_t activeIndex = 0;
-        if (ShouldIgnoreRedundantLocalFixPosition(*actor, x, y, &fixIndex, &activeIndex)) {
-            return;
-        }
-    }
 
     mode.m_lastPcGid = gid;
     mode.m_aidList[gid] = GetTickCount();
     mode.m_actorPosList[gid] = CellPos{x, y};
     if (IsLocalPlayerActor(mode, gid)) {
+        mode.CancelGroundMove();
         g_session.SetPlayerPosDir(x, y, g_session.m_playerDir);
         mode.m_attackChaseSourceCellX = x;
         mode.m_attackChaseSourceCellY = y;
-        if (mode.m_world && mode.m_world->m_player) {
-            mode.m_world->m_player->m_isWaitingMoveAck = 0;
-        }
     }
-    ApplyRuntimeActorFixPosition(mode, gid, x, y);
+    ApplyRuntimeActorFixPosition(mode, gid, x, y, true);
 }
 
 void HandleActorVanish(CGameMode& mode, const PacketView& packet)
@@ -10679,7 +10856,7 @@ void RegisterDefaultGameModePacketHandlers(CGameModePacketRouter& router)
     router.Register(0x0147, HandleAutoRunSkill);
     router.Register(0x081D, HandleElementalInfo);
     router.Register(0x081E, HandleElementalStatus);
-    router.Register(0x7F12, HandleFriendlyCompanionVitals);
+    router.Register(0x7F12, HandleFriendlyActorVitals);
     router.Register(0x017B, HandleItemCompositionList);
     router.Register(0x0177, HandleItemIdentifyList);
     router.Register(0x017D, HandleItemCompositionAck);

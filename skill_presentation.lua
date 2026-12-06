@@ -25,6 +25,9 @@
 -- cast_motion_type and skill_motion_type independently select each stage's motion.
 -- Omit either to preserve that stage's legacy motion_type behavior.
 -- Motion 1 holds the job's skill invocation pose at either stage; 7 plays the full action.
+-- attack_motion_repeats schedules weapon swings that play when the caster is stationary.
+-- attack_motion_resume_range sets how close the caster must stop to resume the swings.
+-- attack_motion_requires_range applies that range throughout the sequence.
 -- Effect entries support bottom_effect = true to draw behind actors, with
 -- bottom_offset_px = 4 (default) shifting the visual down in screen pixels.
 -- Bottom STRs can set draw_over_actors = true to keep the offset and overlay actors.
@@ -177,6 +180,23 @@ local tetra_vortex_presentation = {
     },
 }
 
+local function rolling_cutter_count(count)
+    local name = "new_rollingcutter_count_" .. count
+    return {
+        str = [[data\texture\effect\new_rollingcutter\]] .. name .. "\\" .. name .. ".str",
+        loop = true,
+    }
+end
+
+local function cross_ripper_direction(clock, end_x, end_y)
+    local name = "new_crossripperslasher_clock_" .. clock
+    return {
+        str = [[data\texture\effect\new_crossripperslasher\]] .. name .. "\\" .. name .. ".str",
+        origin_x = 0, origin_y = -80,
+        end_x = end_x, end_y = end_y,
+    }
+end
+
 return {
     version = 1,
     -- Skill IDs here add audio while preserving the skill's existing visuals.
@@ -185,6 +205,14 @@ return {
     -- play_count (default 1), interval_ms, and delay_ms control sound-only playback.
     -- ignore_server_wav = true prevents matching server sound packets from adding copies.
     sounds = {
+        [136] = { -- SK_AS_SONICBLOW
+            wav = [[data\wav\effect\sblow.wav]],
+            trigger = "damage",
+        },
+        [869] = { -- SK_EX_CROSSIMPACT
+            wav = [[data\wav\effect\sblow.wav]],
+            trigger = "damage",
+        },
         [864] = { -- SK_CL_METALLICFURY
             wav = [[data\wav\effect\mfury.wav]],
             trigger = "damage",
@@ -443,6 +471,10 @@ return {
         [15] = { -- SK_MG_FROSTDIVER
             wav = [[data\wav\effect\ef_frostdiver2.wav]],
             trigger = "damage",
+        },
+        [50] = { -- SK_TF_STEAL
+            wav = [[data\wav\effect\ef_steal.wav]],
+            trigger = "no_damage",
         },
     },
     skills = {
@@ -2262,6 +2294,7 @@ return {
                     bottom_effect = true,
                     bottom_offset_px = 25,
                 },
+                { effect_id = 194 },
             },
         },
         [813] = {
@@ -2773,10 +2806,13 @@ return {
                 },
             },
         },
-        [2312] = {
+        [2312] = { -- SK_CM_HUNDREDSPEAR
             name = "A Hundred Spears",
             skill_motion_type = 2,
             motion_type = 2,
+            attack_motion_repeats = 10,
+            attack_motion_resume_range = 1,
+            attack_motion_requires_range = true,
             server_notified = true,
             source_server_notified = false,
             -- source = {
@@ -2882,6 +2918,184 @@ return {
                 frenzy_shot_effect(50200, 0x40E0D0, 2),
             },
         },
+        [50] = { -- SK_TF_STEAL
+            name = "Steal",
+            target = {
+                { effect_id = 268 },
+            },
+        },
+        [802] = { -- SK_TF_SNATCH
+            name = "Snatch",
+            skill_motion_type = 2,
+            motion_type = 2,
+            target = {
+                {
+                    effect_id = 50307,
+                    str = [[data\texture\effect\swifttrap\swifttrap_hit\swifttrap_hit.str]],
+                },
+                {
+                    effect_id = 50308,
+                    str = [[data\texture\effect\swifttrap\swifttrap\swifttrap.str]],
+                    bottom_effect = true,
+                    bottom_offset_px = 100,
+                },
+            },
+        },
+        [803] = { -- SK_TF_SANDATTACK
+            name = "Sand Attack",
+            hit_wav = [[data\wav\effect\shc_savage_impact.wav]],
+            target = {
+                {
+                    effect_id = 50309,
+                    str = [[data\texture\effect\solidtrap\solidtrap\solidtrap.str]],
+                },
+                {
+                    effect_id = 50310,
+                    str = [[data\texture\effect\solidtrap\solidtrap_cast_bottom\solidtrap_cast_bottom.str]],
+                    bottom_effect = true,
+                },
+            },
+        },
+        [52] = { -- SK_TF_POISONSLASH
+            name = "Poison Slash",
+            skill_motion_type = 2,
+            motion_type = 2,
+            begin_effect_id = 12,
+            target = {
+                {
+                    effect_id = 50302,
+                    -- The GRF key uses the original CP949 bytes for the UI directory.
+                    str = [[data\texture\]] .. "\192\175\192\250\192\206\197\205\198\228\192\204\189\186"
+                        .. [[\dancing_knife\dancing_knife_hit\dancing_knife_hit.str]],
+                    -- wav = [[data\wav\_hit_dagger.wav]],
+                },
+                { effect_id = 192 },
+                -- { effect_id = 20 },
+            },
+        },
+        [2036] = { -- SK_AS_ROLLINGCUTTER
+            name = "Rolling Cutter",
+            skill_motion_type = 2,
+            motion_type = 2,
+        },
+        [2037] = { -- SK_AS_CROSSRIPPERSLASHER
+            name = "Cross Ripper Slasher",
+            source = {
+                {
+                    effect_id = 50326,
+                    renderer = "directional_str",
+                    offset_y = -10,
+                    -- The two blades meet at the target on frame 24.
+                    directions = {
+                        cross_ripper_direction("00", 0, -377),
+                        cross_ripper_direction("01", 273, -290),
+                        cross_ripper_direction("03", 389, -80),
+                        cross_ripper_direction("05", 276, 130),
+                        cross_ripper_direction("06", 0, 217),
+                        cross_ripper_direction("07", -276, 132),
+                        cross_ripper_direction("09", -389, -80),
+                        cross_ripper_direction("11", -275, -290),
+                    },
+                },
+            },
+            target = {
+                {
+                    effect_id = 50327,
+                    str = [[data\texture\effect\new_crossripperslasher\new_crossripperslasher\new_crossripperslasher.str]],
+                    delay_ms = 400,
+                },
+            },
+        },
+        [869] = { -- SK_EX_CROSSIMPACT
+            name = "Cross Impact",
+            source = {
+                { effect_id = 50325 },
+            },
+            target = {
+                {
+                    effect_id = 50328,
+                    str = [[data\texture\effect\impact_crater\impact_crater\impact_crater.str]],
+                    play_count = 5,
+                },
+                {
+                    effect_id = 50329,
+                    str = [[data\texture\effect\impact_crater\impact_crater_bottom\impact_crater_bottom.str]],
+                    bottom_effect = true,
+                },
+            },
+        },
+        [139] = { -- SK_TF_POISONREACT
+            name = "Pestilence",
+            source = { -- The self-targeted cast confirmation plays this once.
+                { effect_id = 129 },
+                {
+                    effect_id = 50303,
+                    str = [[data\texture\effect\terradrive\terradrive_cast\terradrive_cast.str]],
+                    wav = [[data\wav\effect\bo_wooden_attack.wav]],
+                    saturation_percent = 0,
+                    tint = 0xB478FF,
+                },
+            },
+            target = {
+                {
+                    effect_id = 50304,
+                    str = [[data\texture\effect\venomdust.str]],
+                },
+            },
+        },
+        [1004] = { -- SK_TF_VENOMKNIFE
+            name = "Venom Knife",
+            motion_type = 12,
+            source = {
+                {
+                    effect_id = 50305,
+                    renderer = "directional_str",
+                    offset_y = -10,
+                    wav = [[data\wav\_hit_dagger.wav]],
+                    directions = {
+                        {
+                            str = [[data\texture\effect\unlucky_rush\unlucky_rush\unlucky_rush.str]],
+                            origin_x = -170, origin_y = -50,
+                            end_x = 80, end_y = -50,
+                        },
+                    },
+                },
+            },
+        },
+        [150] = { -- SK_TF_BACKSLIDING
+            name = "Back Slide",
+            source = {
+                {
+                    effect_id = 50311,
+                    str = [[data\texture\effect\activity_burn\activity_burn_cast\activity_burn_cast.str]],
+                    wav = [[data\wav\effect\abc_frenzy_shot.wav]],
+                    saturation_percent = 0,
+                    tint = 0xFFFFFF,
+                },
+            },
+        },
+        [152] = { -- SK_TF_THROWSTONE
+            name = "Throw Stone",
+            motion_type = 12,
+            source = {
+                {
+                    effect_id = 50306,
+                    renderer = "directional_str",
+                    offset_y = -10,
+                    directions = {
+                        {
+                            str = [[data\texture\effect\wooden_warrior\throwrock\throwrock\throwrock.str]],
+                            origin_x = 0, origin_y = -80,
+                            end_x = -152, end_y = -80,
+                        },
+                    },
+                },
+            },
+            target = {
+                { effect_id = 2089 }, -- Acidified ground beneath the target.
+                { effect_id = 194 },
+            },
+        },
         [307] = { -- SK_BA_ACOUSTICRYTHM
             name = "Acoustic Rythm",
             motion_type = 16,
@@ -2921,6 +3135,13 @@ return {
                     effect_id = 50233,
                     str = [[data\texture\effect\pronmarch\pronmarch_cast\pronmarch_cast.str]],
                     play_count = 7,
+                },
+                {
+                    effect_id = 50246,
+                    str = [[data\texture\effect\bj_headsetb\rhythmageruyo.str]],
+                    play_count = 3,
+                    bottom_effect = true,
+                    bottom_offset_px = 100,
                 },
             },
         },
@@ -3024,6 +3245,8 @@ return {
         [394] = { -- SK_CL_ARROWVULCAN
             name = "Arrow Vulcan",
             motion_type = 2,
+            attack_motion_repeats = 9,
+            attack_motion_resume_range = 10,
             show_arrow_projectiles = false,
             source = {
                 {
@@ -3189,6 +3412,7 @@ return {
                     effect_id = 50242,
                     str = [[data\texture\effect\climax\climax_light\climax_light.str]],
                 },
+                { effect_id = 699 }, -- Awakening effect on the healed target.
             },
         },
         [53] = { -- SK_BA_TWILIGHTCHORD
@@ -3645,7 +3869,17 @@ return {
     },
     -- Effect IDs also configure recovery boosts: 331 = HP, 332 = SP.
     -- These are triggered by recovery packets, independently of skills[4]/skills[9].
+    -- native = true references a built-in effect by ID.
     effects = {
+        [20] = { native = true }, -- Enchant Poison particles.
+        [129] = { native = true }, -- venomsplasher.str.
+        [192] = { native = true }, -- poison.str.
+        [194] = { native = true }, -- stun.str.
+        [268] = { native = true }, -- steal_coin.str.
+        [699] = { native = true }, -- Awakening STR.
+        [2271] = { -- STATUS_FREEZE ends.
+            str = [[data\texture\effect\frostbite\frostbite_finish\frostbite_finish.str]],
+        },
         [50280] = { -- Destructive Hurricane.
             str = [[data\texture\effect\destructive_hurricane\destructive_hurricane\texture\effect\destructive_hurricane\destructive_hurricane\destructive_hurricane.str]],
             saturation_percent = 0,
@@ -3929,6 +4163,31 @@ return {
         },
         [50071] = {
             str = [[data\texture\effect\frostbite\frostbite\frostbite.str]],
+        },
+        [50313] = { -- STATUS_BLIND.
+            str = [[data\texture\effect\acidified_zone_water\acidified_zone_water_water\acidified_zone_water_water.str]],
+            saturation_percent = 0,
+            tint = 0x232423,
+            loop = true,
+        },
+        [50314] = { -- SK_AS_ROLLINGCUTTER.
+            str = [[data\texture\effect\new_rollingcutter\new_rollingcutter\new_rollingcutter.str]],
+            wav = [[data\wav\attack_katar.wav]],
+        },
+        [50315] = rolling_cutter_count("01"),
+        [50316] = rolling_cutter_count("02"),
+        [50317] = rolling_cutter_count("03"),
+        [50318] = rolling_cutter_count("04"),
+        [50319] = rolling_cutter_count("05"),
+        [50320] = rolling_cutter_count("06"),
+        [50321] = rolling_cutter_count("07"),
+        [50322] = rolling_cutter_count("08"),
+        [50323] = rolling_cutter_count("09"),
+        [50324] = rolling_cutter_count("10"),
+        [50325] = { -- Sonic Blow and Cross Impact caster effect.
+            str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast\new_fatal_menace_cast.str]],
+            saturation_percent = 0,
+            tint = 0xFF8000,
         },
         [50076] = { -- Earth sphere artwork, selected by cast level or status element.
             str = [[data\texture\effect\tetravortex\tetra_ball_03_earth\tetra_03_earth.str]],

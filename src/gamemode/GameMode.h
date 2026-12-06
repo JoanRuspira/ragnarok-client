@@ -149,6 +149,8 @@ public:
     virtual void OnChangeState(int newState) override;
     void MakeFog(int fogOn);
     void ReleaseHeldAttack();
+    void CancelGroundMove();
+    void OnActorWalkInterrupted(CGameActor& actor);
 
     // Memory layout from HighPriest.exe.h:30992
     int m_areaLeft, m_areaRight, m_areaTop, m_areaBottom;

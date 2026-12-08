@@ -79,6 +79,7 @@ struct EffectSegmentState {
     matrix transform{};
 };
 
+constexpr int kRagEffectEnchantPoison2 = 493;
 constexpr int kRagEffectStealthField = 784; // Hold the Line's server skill units.
 constexpr int kRagEffectBloodsportMist = 871; // EF_CIRCLEPOWER5
 constexpr int kRagEffectFrostbiteFinish = 2271;
@@ -118,6 +119,10 @@ constexpr int kRagEffectBlind = 50313;
 constexpr int kRagEffectRollingCutterCast = 50314;
 constexpr int kRagEffectRollingCutterCountFirst = 50315;
 constexpr int kRagEffectRollingCutterCountLast = 50324;
+constexpr int kRagEffectJobLevelUp = 50330;
+constexpr int kRagEffectDarkClawStatus = 50332;
+constexpr int kRagEffectPoisonStatus = 50333;
+constexpr int kRagEffectVenomImpressStatus = 50340;
 
 constexpr bool IsRollingCutterCountEffect(int effectId)
 {
@@ -209,6 +214,8 @@ public:
 
     void Init(CRenderObject* master, int effectId, const vector3d& deltaPos);
     void InitAtWorldPosition(int effectId, const vector3d& position);
+    void InitPoisonousCloud(const vector3d& position, std::vector<vector3d> cellOffsets);
+    bool IsPoisonousCloud() const { return !m_poisonousCloudCellOffsets.empty(); }
     void InitWorld(const C3dWorldRes::effectSrcInfo& source);
     CEffectPrim* LaunchEffectPrim(EFFECTPRIMID effectPrimId, const vector3d& deltaPos);
     void DetachFromMaster(CRenderObject* knownMaster = nullptr);
@@ -294,6 +301,7 @@ private:
     std::string m_replayPresentationSound;
     std::string m_loopedPresentationSound;
     void StopPresentationSoundLoop();
+    std::vector<vector3d> m_poisonousCloudCellOffsets;
     const SkillEffectPresentation* m_proceduralPresentation = nullptr;
     const SkillEffectPresentation* m_directionalPresentation = nullptr;
     int m_directionalVariant = 0;

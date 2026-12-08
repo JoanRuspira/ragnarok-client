@@ -209,8 +209,28 @@ return {
             wav = [[data\wav\effect\sblow.wav]],
             trigger = "damage",
         },
+        [141] = { -- SK_AS_VENOMSPLASHER
+            wav = [[data\wav\effect\assasin_venomsplasher.wav]],
+            trigger = "damage",
+        },
+        [2021] = { -- SK_AS_VENOMIMPRESS
+            wav = [[data\wav\effect\shc_potent_venom.wav]],
+            trigger = "no_damage",
+        },
         [869] = { -- SK_EX_CROSSIMPACT
             wav = [[data\wav\effect\sblow.wav]],
+            trigger = "damage",
+        },
+        [870] = { -- SK_EX_DANCINGBLADES
+            wav = [[data\wav\effect\laziness.wav]],
+            trigger = "no_damage",
+        },
+        [5001] = { -- SK_EX_DARKCLAW
+            wav = [[data\wav\effect\assasin_sonicblow.wav]],
+            trigger = "damage",
+        },
+        [2448] = { -- SK_EX_POISONBUSTER
+            wav = [[data\wav\effect\assasin_poisonreact.wav]],
             trigger = "damage",
         },
         [864] = { -- SK_CL_METALLICFURY
@@ -3024,6 +3044,104 @@ return {
                 },
             },
         },
+        [870] = { -- SK_EX_DANCINGBLADES
+            name = "Dancing Blades",
+            source = {
+                {
+                    effect_id = 50341,
+                    str = [[data\texture\effect\dancing_knife\dancing_knife_bottom\dancing_knife_skill_bottom_01.str]],
+                    bottom_effect = true,
+                },
+                {
+                    effect_id = 50342,
+                    str = [[data\texture\effect\dancing_knife\dancing_knife\dancing_knife_skill_02.str]],
+                },
+            },
+        },
+        [5001] = { -- SK_EX_DARKCLAW
+            name = "Dark Claw",
+            skill_motion_type = 2,
+            motion_type = 2,
+            source = {
+                { effect_id = 50325 },
+            },
+            target = {
+                {
+                    effect_id = 50331,
+                    str = [[data\texture\effect\su_scratch\su_scratch.str]],
+                },
+            },
+        },
+        [2448] = { -- SK_EX_POISONBUSTER
+            name = "Poison Buster",
+            target = {
+                {
+                    effect_id = 50334,
+                    str = [[data\texture\effect\abyss_dagger\abyss_dagger\abyss_dagger.str]],
+                    bottom_effect = true,
+                    play_count = 1,
+                },
+                { effect_id = 2145 }, -- Elemental Buster poison STR.
+                { effect_id = 1578 }, -- Howling of Lion cast STR.
+                { effect_id = 1580 }, -- Howling of Lion hit STR.
+            },
+        },
+        [138] = { -- SK_AS_ENCHANTPOISON
+            name = "Enchant Poison",
+            source = {
+                { effect_id = 50336 },
+            },
+            target = {
+                { effect_id = 20 },
+                { effect_id = 493 },
+                {
+                    effect_id = 50335,
+                    str = [[data\texture\effect\deadlypoison\deadlypoison.str]],
+                }
+            },
+        },
+        [378] = { -- SK_EX_ENCHANTDEADLYPOISON
+            name = "Enchant Deadly Poison",
+            source = {
+                { effect_id = 20 },
+                { effect_id = 493 },
+                { effect_id = 50336 },
+                {
+                    effect_id = 50337,
+                    str = [[data\texture\effect\new_potent_venom\new_potent_venom.str]],
+                },
+            },
+        },
+        [141] = { -- SK_AS_VENOMSPLASHER
+            name = "Venom Splasher",
+            source = {
+                { effect_id = 50336 },
+            },
+            target = {
+                { effect_id = 2145 },
+                { effect_id = 129 },
+            },
+        },
+        [2021] = { -- SK_AS_VENOMIMPRESS
+            name = "Venom Impress",
+            source = {
+                { effect_id = 50336 },
+            },
+            target = {
+                {
+                    effect_id = 50338,
+                    str = [[data\texture\effect\serpens\serpens_cast\serpens_cast.str]],
+                    play_count = 1,
+                },
+                {
+                    effect_id = 50339,
+                    str = [[data\texture\effect\serpens\serpens_cast_bottom\serpens_cast_bottom.str]],
+                    bottom_effect = true,
+                    bottom_offset_px = 35,
+                },
+                { effect_id = 2258 }, -- Serpens Deep Poisoning STR.
+            },
+        },
         [139] = { -- SK_TF_POISONREACT
             name = "Pestilence",
             source = { -- The self-targeted cast confirmation plays this once.
@@ -3296,6 +3414,7 @@ return {
                     effect_id = 50290,
                     str = [[data\texture\effect\ain_rhapsody\ain_rhapsody\ain_rhapsody.str]],
                     wav = [[data\wav\effect\]] .. "\199\179\194\247\184\166\199\226\199\216\181\185\176\221.wav",
+                    play_count = 3,
                 },
             },
             target = {
@@ -3876,7 +3995,15 @@ return {
         [192] = { native = true }, -- poison.str.
         [194] = { native = true }, -- stun.str.
         [268] = { native = true }, -- steal_coin.str.
+        [493] = { native = true }, -- Enchant Poison's second particle layer.
         [699] = { native = true }, -- Awakening STR.
+        [848] = { -- Dancing Blades status tick.
+            str = [[data\texture\effect\dancing_knife\dancing_knife_cast\dancing_knife_cast.str]],
+        },
+        [1578] = { native = true }, -- Howling of Lion cast STR.
+        [1580] = { native = true }, -- Howling of Lion hit STR.
+        [2145] = { native = true }, -- Elemental Buster poison STR.
+        [2258] = { native = true }, -- serpens_deep_poisoning.str.
         [2271] = { -- STATUS_FREEZE ends.
             str = [[data\texture\effect\frostbite\frostbite_finish\frostbite_finish.str]],
         },
@@ -4184,10 +4311,31 @@ return {
         [50322] = rolling_cutter_count("08"),
         [50323] = rolling_cutter_count("09"),
         [50324] = rolling_cutter_count("10"),
-        [50325] = { -- Sonic Blow and Cross Impact caster effect.
+        [50325] = { -- Sonic Blow, Cross Impact, and Dark Claw caster effect.
             str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast\new_fatal_menace_cast.str]],
             saturation_percent = 0,
             tint = 0xFF8000,
+        },
+        [50332] = { -- STATUS_DARKCLAW.
+            str = [[data\texture\effect\gc_darkcrow.str]],
+            loop = true,
+            bottom_effect = true,
+            bottom_offset_px = 150,
+        },
+        [50333] = { -- STATUS_POISON.
+            str = [[data\texture\effect\acidified_zone_fire\acidified_zone_fire_water\acidified_zone_fire_water.str]],
+            saturation_percent = 0,
+            tint = 0xB478FF,
+            loop = true,
+        },
+        [50336] = { -- Enchant Poison, Venom Splasher, and Venom Impress caster effect.
+            str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast\new_fatal_menace_cast.str]],
+            saturation_percent = 0,
+            tint = 0xB478FF,
+        },
+        [50340] = { -- STATUS_VENOMIMPRESS.
+            str = [[data\texture\effect\serpens\serpens_cast\serpens_cast.str]],
+            loop = true,
         },
         [50076] = { -- Earth sphere artwork, selected by cast level or status element.
             str = [[data\texture\effect\tetravortex\tetra_ball_03_earth\tetra_03_earth.str]],

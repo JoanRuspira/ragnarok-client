@@ -2820,12 +2820,6 @@ public:
         }
 
         switch (m_effectId) {
-        case 158:
-            RenderJobLevel(anchor, normalized, fadeOut, false);
-            break;
-        case 337:
-            RenderJobLevel(anchor, normalized, fadeOut, true);
-            break;
         case 338:
             RenderSuperAngel(anchor, normalized, fadeOut, false);
             break;
@@ -2853,10 +2847,6 @@ private:
     DWORD ResolveLifeMs() const
     {
         switch (m_effectId) {
-        case 158:
-            return 1500u;
-        case 337:
-            return 1650u;
         case 338:
         case 582:
             return 1800u;
@@ -2983,55 +2973,6 @@ private:
                 22.0f,
                 30.0f,
                 PackPortalColor(static_cast<unsigned int>(alpha * (0.4f + 0.5f * (1.0f - seed))), glowColor),
-                D3DBLEND_ONE,
-                0.0f,
-                renderFlags);
-        }
-    }
-
-    void RenderJobLevel(const tlvertex3d& anchor, float normalized, float fadeOut, bool advanced) const
-    {
-        const COLORREF glowColor = advanced ? RGB(255, 188, 112) : RGB(255, 214, 144);
-        const COLORREF coreColor = advanced ? RGB(255, 242, 220) : RGB(255, 248, 232);
-        const unsigned int alpha = static_cast<unsigned int>(ResolveFadeAlpha(fadeOut, advanced ? 210.0f : 190.0f));
-        const int renderFlags = 1 | 4 | 8;
-        const float risePx = normalized * 10.0f;
-
-        SubmitScreenSpaceBillboard(anchor,
-            GetPortalRingTexture(),
-            0.0f,
-            risePx + 12.0f,
-            (advanced ? 154.0f : 140.0f) + normalized * 22.0f,
-            38.0f,
-            PackPortalColor(static_cast<unsigned int>(alpha * 0.46f), glowColor),
-            D3DBLEND_ONE,
-            0.0f,
-            renderFlags);
-
-        if (CTexture* burstTexture = GetJobLevelTexture()) {
-            const float size = (advanced ? 156.0f : 136.0f) + normalized * 30.0f;
-            SubmitScreenSpaceBillboard(anchor,
-                burstTexture,
-                0.0f,
-                risePx - 4.0f,
-                size,
-                size,
-                PackPortalColor(static_cast<unsigned int>(alpha * 0.98f), coreColor),
-                D3DBLEND_ONE,
-                0.0f,
-                renderFlags);
-        }
-
-        for (int index = 0; index < 6; ++index) {
-            const float seed = (static_cast<float>(index) + 0.5f) / 6.0f;
-            const float angle = seed * 6.2831853f + normalized * 2.8f;
-            SubmitScreenSpaceBillboard(anchor,
-                GetPortalParticleTexture((index & 1) != 0),
-                std::cos(angle) * (22.0f + normalized * 26.0f),
-                risePx - (12.0f + normalized * 24.0f + seed * 10.0f),
-                20.0f,
-                28.0f,
-                PackPortalColor(static_cast<unsigned int>(alpha * (0.38f + 0.4f * (1.0f - seed))), glowColor),
                 D3DBLEND_ONE,
                 0.0f,
                 renderFlags);
@@ -3408,14 +3349,18 @@ bool RenderCachedBillboard(const CWorld::BillboardScreenEntry& entry)
             tint |= static_cast<u32>(channel + (target - channel) * fraction) << shift;
         }
     }
-    const u32 bodyStateTint = actor->GetBodyStateSpriteTint();
-    if (bodyStateTint != 0xFFFFFFu) {
+    const auto applyStatusTint = [&tint](u32 statusTint) {
+        if (statusTint == 0xFFFFFFu) return;
         u32 filteredTint = 0;
         for (int shift : { 0, 8, 16 }) {
-            const u32 channel = ((tint >> shift) & 255u) * ((bodyStateTint >> shift) & 255u) / 255u;
+            const u32 channel = ((tint >> shift) & 255u) * ((statusTint >> shift) & 255u) / 255u;
             filteredTint |= channel << shift;
         }
         tint = filteredTint;
+    };
+    applyStatusTint(actor->GetBodyStateSpriteTint());
+    if (actor->IsPoisonStatusActive()) {
+        applyStatusTint(0xB478FFu);
     }
     const u32 bodyAlpha = actor->m_camouflageStatusActive ? (alpha + 1u) / 2u : alpha;
     const u32 billboardColor = (bodyAlpha << 24) | tint;
@@ -3514,7 +3459,7 @@ bool BuildBillboardRenderEntry(CPc* actor,
         return false;
     }
 
-    if (!actor->m_isVisible || actor->IsHiding()) {
+    if (!actor->m_isVisible || actor->IsHidingOrCloaked()) {
         return false;
     }
     if (!actor->EnsureBillboardTexture(cameraLongitude) || !actor->m_billboardTexture) {
@@ -6968,7 +6913,7 @@ bool CWorld::GetActorScreenMarker(const matrix& viewMatrix,
     int* outCenterX,
     int* outTopY,
     int* outLabelY,
-    bool showHidingPosition) const
+    bool showHiddenPosition) const
 {
     if (outCenterX) {
         *outCenterX = 0;
@@ -6992,7 +6937,7 @@ bool CWorld::GetActorScreenMarker(const matrix& viewMatrix,
         }
     }
 
-    if (!actor || (actor->IsHiding() ? !showHidingPosition : !actor->m_isVisible)) {
+    if (!actor || (actor->IsHidingOrCloaked() ? !showHiddenPosition : !actor->m_isVisible)) {
         return false;
     }
 
@@ -7462,7 +7407,18 @@ void LaunchLevelUpEffect(CGameActor* actor, u32 effectId)
         return;
     }
 
-    if (!actor->LaunchEffect(static_cast<int>(effectId), vector3d{ 0.0f, 0.0f, 0.0f }, 0.0f)) {
-        g_world.m_gameObjectList.push_back(new CLevelUpEffect(actor, effectId));
+    if (actor->LaunchEffect(static_cast<int>(effectId))) {
+        return;
     }
+
+    if (effectId == kRagEffectJobLevelUp) {
+        // Level-up effects still display when regular effects are disabled.
+        auto* effect = new CRagEffect();
+        effect->Init(actor, kRagEffectJobLevelUp, vector3d{});
+        g_world.m_gameObjectList.push_back(effect);
+        actor->m_effectList.push_back(effect);
+        return;
+    }
+
+    g_world.m_gameObjectList.push_back(new CLevelUpEffect(actor, effectId));
 }

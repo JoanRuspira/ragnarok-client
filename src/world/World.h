@@ -319,7 +319,7 @@ public:
         int* outCenterX,
         int* outTopY,
         int* outLabelY = nullptr,
-        bool showHidingPosition = false) const;
+        bool showHiddenPosition = false) const;
     bool GetActorSpeechBubbleAnchor(const matrix& viewMatrix,
         u32 gid,
         int* outCenterX,

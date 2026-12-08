@@ -35,12 +35,15 @@ constexpr int kStatusTypeBloodsport = 103;
 constexpr int kStatusTypeEnergyCoat = 31;
 // STATUS_MILLENIUMSHIELDS uses EFST_KINGS_GRACE on the wire.
 constexpr int kStatusTypeMilleniumShields = 723;
+constexpr int kStatusTypeDarkClaw = 730; // EFST_DARKCROW
+constexpr int kStatusTypeVenomImpress = 328; // EFST_VENOMIMPRESS
 constexpr int kStatusTypeCamouflage = 360; // EFST_CAMOUFLAGE
 constexpr int kStatusTypeSphere1 = 363; // EFST_SUMMON1
 constexpr int kStatusTypeSphere2 = 364; // EFST_SUMMON2
 constexpr int kStatusTypeSphere3 = 365; // EFST_SUMMON3
 constexpr int kStatusTypeSphere4 = 366; // EFST_SUMMON4
 constexpr u16 kSkillIdHiding = 51;
+constexpr u16 kSkillIdCloaking = 135;
 constexpr u16 kSkillIdAcousticRythm = 307;
 constexpr u16 kSkillIdBattleDrums = 309;
 constexpr u16 kSkillIdImpressiveRiff = 320;
@@ -149,7 +152,9 @@ constexpr int kActorBodyStateStun = 3;
 constexpr int kActorBodyStateStoneWait = 6;
 constexpr int kActorBodyStateImprison = 8;
 
-constexpr int kActorHealthStateBlindMask = 0x0010; // Server opt2.
+// Server opt2/health state flags.
+constexpr int kActorHealthStatePoisonMask = 0x0001;
+constexpr int kActorHealthStateBlindMask = 0x0010;
 
 // Server option bits used by actor snapshots and state-change packets.
 constexpr int kEffectStateHidingMask = 0x0002;
@@ -300,6 +305,7 @@ public:
     bool HasActiveSkillName(u32 now) const;
     const std::string& GetSkillNameText() const { return m_skillNameText; }
     bool IsFreezeStatusActive() const;
+    bool IsPoisonStatusActive() const;
     bool IsBlindStatusActive() const;
     bool IsMagicCellStatusActive() const;
     bool IsStatusAnimationFrozen() const;
@@ -415,7 +421,7 @@ public:
     virtual int GetAttackMotion();
     virtual void RegisterPos();
     virtual void UnRegisterPos();
-    bool IsHiding() const { return (m_effectState & kEffectStateHidingMask) != 0; }
+    bool IsHidingOrCloaked() const { return (m_effectState & (kEffectStateHidingMask | kEffectStateCloakingMask)) != 0; }
     void StartHideFade(u32 durationMs);
     void CancelHideFade();
     bool IsHideFadeActive(u32 now) const;
@@ -428,6 +434,8 @@ public:
     bool IsEnergyCoatStatusActive(u32 now) const;
     void SetMilleniumShieldsStatus(bool active, u32 remainingMs);
     bool IsMilleniumShieldsStatusActive(u32 now) const;
+    static int FindLoopingStatusEffectIndex(int statusType);
+    void SetLoopingStatusEffect(int statusIndex, bool active, u32 remainingMs);
     static int FindSongStatusIndex(int statusType);
     void SetSongStatus(int songIndex, bool active, u32 remainingMs, bool showOnset);
     void SetElementalSphereCastLevel(int level);
@@ -477,6 +485,13 @@ private:
         u32 durationMs = 0;
     };
     std::array<SongStatusTiming, 4> m_songStatuses{};
+
+    struct LoopingStatusEffectTiming {
+        bool active = false;
+        u32 startTick = 0;
+        u32 durationMs = 0;
+    };
+    std::array<LoopingStatusEffectTiming, 2> m_loopingStatusEffects{};
     int m_rollingCutterCount = 0;
     int m_rollingCutterCountBeforeCast = 0;
     std::optional<u32> m_rollingCutterSpinStartTick;

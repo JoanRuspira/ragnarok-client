@@ -2272,8 +2272,9 @@ bool SubmitAnimatedSpriteParticle(const CEffectPrim& prim,
     D3DBLEND destBlend,
     int renderFlags)
 {
-    const bool logEnchantPoison = prim.m_spriteSprName.find("particle3.spr") != std::string::npos
-        || prim.m_spriteSprName.find("particle2.spr") != std::string::npos;
+    const bool logEnchantPoison = (!prim.m_master || !prim.m_master->IsPoisonousCloud())
+        && (prim.m_spriteSprName.find("particle3.spr") != std::string::npos
+            || prim.m_spriteSprName.find("particle2.spr") != std::string::npos);
     if (!viewMatrix || prim.m_spriteActName.empty() || prim.m_spriteSprName.empty()) {
         if (logEnchantPoison) {
             DbgLog("[EnchantPoisonDbg] sprite submit skipped missing view/paths act='%s' spr='%s'\n",
@@ -4344,6 +4345,7 @@ void CRagEffect::Init(CRenderObject* master, int effectId, const vector3d& delta
 {
     StopPresentationSoundLoop();
     m_loopedPresentationSound.clear();
+    m_poisonousCloudCellOffsets.clear();
     m_componentEffects.clear();
     m_skillUnitId = 0;
     m_skillUnitSourceGid = 0;
@@ -4701,6 +4703,15 @@ void CRagEffect::Init(CRenderObject* master, int effectId, const vector3d& delta
             m_presentationBottomOffsetPx = 0.0f;
         }
         break;
+    case kRagEffectJobLevelUp:
+        LoadEzEffect("data\\texture\\effect\\joblvup.str");
+        if (m_aniClips && m_aniClips->cFrame > 0 && m_aniClips->nFPS > 0) {
+            m_handler = Handler::EzStr;
+            InitEZ2STRFrame();
+            m_duration = m_aniClips->cFrame + 1;
+            m_tickCarryMs = 1000.0f / static_cast<float>(m_aniClips->nFPS);
+        }
+        break;
     case 158:
         m_handler = Handler::Entry2;
         m_duration = 72;
@@ -4861,7 +4872,7 @@ void CRagEffect::Init(CRenderObject* master, int effectId, const vector3d& delta
         m_handler = Handler::EnchantPoison;
         m_duration = 40;
         break;
-    case 493:
+    case kRagEffectEnchantPoison2:
         m_handler = Handler::EnchantPoison2;
         m_duration = 80;
         break;
@@ -4990,6 +5001,14 @@ void CRagEffect::InitAtWorldPosition(int effectId, const vector3d& position)
     Init(new CWorldAnchor(position), effectId, vector3d{});
     m_ownsMaster = true;
     m_cachedPos = position;
+}
+
+void CRagEffect::InitPoisonousCloud(const vector3d& position, std::vector<vector3d> cellOffsets)
+{
+    InitAtWorldPosition(kRagEffectEnchantPoison2, position);
+    m_poisonousCloudCellOffsets = std::move(cellOffsets);
+    m_loopedPresentationSound = "data\\wav\\effect\\assasin_enchantpoison.wav";
+    SetLooping(true);
 }
 
 void CRagEffect::SetLooping(bool looping)
@@ -5244,6 +5263,8 @@ void CRagEffect::DetachFromMaster(CRenderObject* knownMaster)
 {
     if (IsSkillUnitArea() || m_handler == Handler::ActorLink || m_handler == Handler::LeaderOfThePack
         || m_type == kRagEffectMagicCell || m_type == kRagEffectBlind
+        || m_type == kRagEffectPoisonStatus || m_type == kRagEffectDarkClawStatus
+        || m_type == kRagEffectVenomImpressStatus
         || m_type == kRagEffectRollingCutterCast || IsRollingCutterCountEffect(m_type)
         || IsFreezeStatusLoop() || IsSphereStatusEffect()) Cancel();
     for (auto& component : m_componentEffects) {
@@ -7103,6 +7124,16 @@ void CRagEffect::SpawnEnchantPoison()
 
 void CRagEffect::SpawnEnchantPoison2()
 {
+    if (IsPoisonousCloud()) {
+        // Emit the native particles on each cell. The ground unit owns the audio loop.
+        if (g_session.m_isEffectOn && (m_stateCnt % 3) == 0) {
+            for (const vector3d& cellOffset : m_poisonousCloudCellOffsets) {
+                ConfigureEnchantPoisonParticle(LaunchEffectPrim(PP_3DPARTICLE, cellOffset), 30, 50, 20, 20);
+            }
+        }
+        return;
+    }
+
     const vector3d base = ResolveBasePosition();
     if (m_stateCnt <= 2) {
         DbgLog("[EnchantPoisonDbg] effect493 state=%d base=(%.2f,%.2f,%.2f) master=%p\n",
@@ -7423,6 +7454,10 @@ u8 CRagEffect::OnProcess()
     if (m_type == kRagEffectBlind) {
         const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
         if (!g_session.m_isEffectOn || !actor || !actor->IsBlindStatusActive()) return 0;
+    }
+    if (m_type == kRagEffectPoisonStatus) {
+        const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
+        if (!g_session.m_isEffectOn || !actor || !actor->IsPoisonStatusActive()) return 0;
     }
     if (IsSkillUnitArea() && !ResolveCurrentMaster()) return 0;
     if (m_handler == Handler::MagicCell) {
@@ -8939,6 +8974,7 @@ void CRagEffect::Render(matrix* viewMatrix)
     if (!viewMatrix || m_cancelled || m_startDelayMs > 0) {
         return;
     }
+    if (IsPoisonousCloud() && !g_session.m_isEffectOn) return;
     if (m_type == kRagEffectRollingCutterCast || IsRollingCutterCountEffect(m_type)) {
         const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
         if (!g_session.m_isEffectOn || !actor || !actor->m_isVisible || !actor->m_isVisibleBody) return;
@@ -8957,6 +8993,11 @@ void CRagEffect::Render(matrix* viewMatrix)
     if (m_type == kRagEffectBlind) {
         const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
         if (!g_session.m_isEffectOn || !actor || !actor->IsBlindStatusActive()
+            || !actor->m_isVisible || !actor->m_isVisibleBody) return;
+    }
+    if (m_type == kRagEffectPoisonStatus) {
+        const auto* actor = dynamic_cast<const CGameActor*>(ResolveCurrentMaster());
+        if (!g_session.m_isEffectOn || !actor || !actor->IsPoisonStatusActive()
             || !actor->m_isVisible || !actor->m_isVisibleBody) return;
     }
     // Apply the layer and screen-pixel shift to every face submitted by this

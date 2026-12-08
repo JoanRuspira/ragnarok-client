@@ -119,6 +119,16 @@ constexpr u32 kInstrumentPerformanceDurationMs = 10'000;
 constexpr int kInstrumentPerformanceAction = 96;
 constexpr u32 kRollingCutterSpinStepMs = 25;
 
+struct LoopingStatusEffect {
+    int statusType;
+    int effectId;
+};
+
+constexpr std::array<LoopingStatusEffect, 2> kLoopingStatusEffects{{
+    {kStatusTypeDarkClaw, kRagEffectDarkClawStatus},
+    {kStatusTypeVenomImpress, kRagEffectVenomImpressStatus},
+}};
+
 struct SongStatusEffect {
     int statusType;
     int skillId;
@@ -4788,6 +4798,8 @@ CRagEffect* CAbleToMakeEffect::LaunchEffect(int effectId, vector3d deltaPos, flo
         || effectId == kRagEffectFrostbite)
         && actor && actor->IsFreezeStatusActive();
     if (effectId == kRagEffectMilleniumShields || effectId == kRagEffectMagicCell || effectId == kRagEffectBlind
+        || effectId == kRagEffectPoisonStatus || effectId == kRagEffectDarkClawStatus
+        || effectId == kRagEffectVenomImpressStatus
         || IsRollingCutterCountEffect(effectId)
         || (effectId >= kRagEffectSphereSlotFirst && effectId <= kRagEffectSphereSlotLast)
         || freezeStatusEffect) {
@@ -5075,7 +5087,7 @@ bool CGameActor::BeginSkillPresentation(int skillId, const std::string& name, u3
     }
     m_lastPresentedSkillId = skillId;
     m_lastSkillPresentationTick = now;
-    if (skillId == kSkillIdHiding) {
+    if (skillId == kSkillIdHiding || skillId == kSkillIdCloaking) {
         m_skillNameText.clear();
         m_skillNameUntilTick = 0;
     } else if (skillId != kSkillIdRend && skillId != kSkillIdCamouflage && !name.empty()) {
@@ -5093,12 +5105,17 @@ bool CGameActor::BeginSkillPresentation(int skillId, const std::string& name, u3
 
 bool CGameActor::HasActiveSkillName(u32 now) const
 {
-    return !IsHiding() && !m_skillNameText.empty() && static_cast<s32>(m_skillNameUntilTick - now) > 0;
+    return !IsHidingOrCloaked() && !m_skillNameText.empty() && static_cast<s32>(m_skillNameUntilTick - now) > 0;
 }
 
 bool CGameActor::IsFreezeStatusActive() const
 {
     return m_bodyState == kActorBodyStateFreeze && m_stateId != kDeathStateId;
+}
+
+bool CGameActor::IsPoisonStatusActive() const
+{
+    return (m_healthState & kActorHealthStatePoisonMask) != 0 && m_stateId != kDeathStateId;
 }
 
 bool CGameActor::IsBlindStatusActive() const
@@ -5213,6 +5230,31 @@ bool CGameActor::IsMilleniumShieldsStatusActive(u32 now) const
     return m_milleniumShieldsStatusActive && m_stateId != kDeathStateId
         && (m_milleniumShieldsStatusDurationMs == 0
             || now - m_milleniumShieldsStatusStartTick < m_milleniumShieldsStatusDurationMs);
+}
+
+int CGameActor::FindLoopingStatusEffectIndex(int statusType)
+{
+    for (size_t index = 0; index < kLoopingStatusEffects.size(); ++index) {
+        if (kLoopingStatusEffects[index].statusType == statusType) return static_cast<int>(index);
+    }
+    return -1;
+}
+
+void CGameActor::SetLoopingStatusEffect(int statusIndex, bool active, u32 remainingMs)
+{
+    if (statusIndex < 0 || statusIndex >= static_cast<int>(m_loopingStatusEffects.size())) return;
+    const size_t index = static_cast<size_t>(statusIndex);
+    LoopingStatusEffectTiming& status = m_loopingStatusEffects[index];
+    const int effectId = kLoopingStatusEffects[index].effectId;
+    status.active = active && m_stateId != kDeathStateId;
+    status.startTick = timeGetTime();
+    // Untimed packets rely on the server's removal notification.
+    status.durationMs = status.active && remainingMs != 0xFFFFFFFFu ? remainingMs : 0;
+    if (status.active) {
+        LaunchEffect(effectId);
+    } else {
+        RemoveEffectById(effectId);
+    }
 }
 
 void CGameActor::SetEnergyCoatStatus(bool active, u32 remainingMs)
@@ -5375,6 +5417,10 @@ void CGameActor::ProcessStatusEffects()
         RemoveEffectById(kRagEffectBlind);
     }
 
+    if (IsPoisonStatusActive()) {
+        LaunchEffect(kRagEffectPoisonStatus);
+    }
+
     for (int sphereIndex = 0; sphereIndex < static_cast<int>(m_sphereStatusActive.size()); ++sphereIndex) {
         if (!m_sphereStatusActive[sphereIndex]) continue;
         if (!IsSphereStatusActive(sphereIndex)) {
@@ -5426,6 +5472,19 @@ void CGameActor::ProcessStatusEffects()
             LaunchEffect(kRagEffectBloodsportMist);
         } else {
             SetBloodsportStatus(false, 0);
+        }
+    }
+
+    for (size_t index = 0; index < m_loopingStatusEffects.size(); ++index) {
+        const LoopingStatusEffectTiming& status = m_loopingStatusEffects[index];
+        if (!status.active) continue;
+        const int effectId = kLoopingStatusEffects[index].effectId;
+        if (status.durationMs != 0 && timeGetTime() - status.startTick >= status.durationMs) {
+            SetLoopingStatusEffect(static_cast<int>(index), false, 0);
+        } else if (g_session.m_isEffectOn) {
+            LaunchEffect(effectId);
+        } else {
+            RemoveEffectById(effectId);
         }
     }
 
@@ -5985,6 +6044,9 @@ void CGameActor::SetState(int state) {
         SetFrenzyStatus(false, 0);
         SetBloodsportStatus(false, 0);
         SetMilleniumShieldsStatus(false, 0);
+        for (size_t index = 0; index < m_loopingStatusEffects.size(); ++index) {
+            SetLoopingStatusEffect(static_cast<int>(index), false, 0);
+        }
         SetEnergyCoatStatus(false, 0);
         CancelRollingCutterCast();
         SetRollingCutterStatus(false);

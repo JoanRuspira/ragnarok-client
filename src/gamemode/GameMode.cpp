@@ -1893,18 +1893,18 @@ std::vector<ActorVitalsRect> CollectFriendlyVitalsRects(CGameMode& mode)
     std::vector<ActorVitalsRect> rects;
     if (!mode.m_world || !mode.m_view) return rects;
     rects.reserve(mode.m_companionVitals.size() * 3);
-    const auto appendVitals = [&](u32 gid, const CompanionVitals& vitals, bool hidingPartyMember) {
+    const auto appendVitals = [&](u32 gid, const CompanionVitals& vitals, bool hiddenPartyMember) {
         const auto actorIt = mode.m_runtimeActors.find(gid);
         if (actorIt == mode.m_runtimeActors.end()) return;
         const CGameActor* actor = actorIt->second;
         const bool showHp = vitals.maxHp > 0;
         const bool showSp = vitals.maxSp > 0;
-        if (!actor || (hidingPartyMember ? !actor->m_isPc || !actor->IsHiding() : !actor->m_isVisible)
+        if (!actor || (hiddenPartyMember ? !actor->m_isPc || !actor->IsHidingOrCloaked() : !actor->m_isVisible)
             || actor->m_stateId == kGameActorDeathStateId || actor->m_isElementalDeathCorpse
             || (!showHp && !showSp)) return;
         int centerX = 0, topY = 0, labelY = 0;
         if (!mode.m_world->GetActorScreenMarker(mode.m_view->GetViewMatrix(),
-                mode.m_view->GetCameraLongitude(), gid, &centerX, &topY, &labelY, hidingPartyMember)) return;
+                mode.m_view->GetCameraLongitude(), gid, &centerX, &topY, &labelY, hiddenPartyMember)) return;
         // Actor markers sit 4px below the feet; player vitals sit 22px below.
         const int left = centerX - (kPlayerVitalsBarWidth + kPlayerVitalsBorderThickness * 2) / 2;
         const int top = labelY + 18;
@@ -7292,6 +7292,10 @@ void EnsureBootstrapSelfActor(CGameMode& mode)
             if (status.statusType == kStatusTypeFrenzy) actor->SetFrenzyStatus(true, remainingMs);
             if (status.statusType == kStatusTypeBloodsport) actor->SetBloodsportStatus(true, remainingMs);
             if (status.statusType == kStatusTypeMilleniumShields) actor->SetMilleniumShieldsStatus(true, remainingMs);
+            if (const int loopingStatusIndex = CGameActor::FindLoopingStatusEffectIndex(status.statusType);
+                loopingStatusIndex >= 0) {
+                actor->SetLoopingStatusEffect(loopingStatusIndex, true, remainingMs);
+            }
             if (status.statusType == kStatusTypeEnergyCoat) actor->SetEnergyCoatStatus(true, remainingMs);
             if (status.statusType == kStatusTypeCamouflage) actor->m_camouflageStatusActive = true;
             if (const int songStatusIndex = CGameActor::FindSongStatusIndex(status.statusType); songStatusIndex >= 0) {

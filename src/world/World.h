@@ -30,6 +30,7 @@ enum class WorldProjectileVisual {
     Shield,
     SoulStrike,
     MagicTomahawk,
+    Shuriken,
 };
 
 struct CLMInfo {

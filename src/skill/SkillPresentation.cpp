@@ -430,6 +430,21 @@ bool ReadEffect(lua_State* state, int table, SkillEffectPresentation& effect, st
         error = "additional_strs requires an STR renderer";
         return false;
     }
+    lua_getfield(state, table, "orbit_radius");
+    const bool hasOrbitRadius = !lua_isnil(state, -1);
+    lua_pop(state, 1);
+    if (!ReadInteger(state, table, "orbit_copies", effect.strOrbitCopies, error)
+        || (hasOrbitRadius && !ReadNumber(state, table, "orbit_radius",
+            effect.strOrbitRadius, 0.1f, 64.0f, error))) return false;
+    if (effect.strOrbitCopies < 1 || effect.strOrbitCopies > 16
+        || (effect.strOrbitCopies > 1 && !hasOrbitRadius)) {
+        error = "orbit_copies must be between 1 and 16 and needs orbit_radius for multiple copies";
+        return false;
+    }
+    if (hasOrbitRadius && !renderer.empty() && renderer != "str") {
+        error = "orbit_radius requires an STR renderer";
+        return false;
+    }
     if (effect.groundPlane && !renderer.empty() && renderer != "str") {
         error = "ground_plane requires an STR renderer";
         return false;
@@ -812,7 +827,10 @@ struct PresentationCatalog {
             bool serverNotified = false;
             const int entry = lua_gettop(state);
             if (!ReadIdKey(state, id, error) || id > 65535 || !lua_istable(state, entry)
-                || !ReadString(state, entry, "name", skill.name, true, error)
+                || !ReadBoolean(state, entry, "shuriken_projectile", skill.shurikenProjectile, error)
+                || !ReadInteger(state, entry, "directional_projectile_effect_id", skill.directionalProjectileEffectId, error)
+                || !ReadString(state, entry, "name", skill.name,
+                    !skill.shurikenProjectile && skill.directionalProjectileEffectId < 0, error)
                 || !ReadString(state, entry, "shout", skill.shout, false, error)
                 || !ReadBoolean(state, entry, "passive", skill.passive, error)
                 || !ReadBoolean(state, entry, "silence_hit_sound", skill.hitSoundEnabled, error)
@@ -859,6 +877,14 @@ struct PresentationCatalog {
         // Validate references after every inline definition is registered; Lua table order is unspecified.
         for (const auto& entry : skills) {
             const SkillPresentation& skill = entry.second;
+            if (skill.directionalProjectileEffectId >= 0) {
+                const auto effect = effects.find(skill.directionalProjectileEffectId);
+                if (skill.passive || skill.shurikenProjectile || effect == effects.end()
+                    || effect->second.renderer != SkillEffectPresentation::Renderer::DirectionalStr) {
+                    error = "directional_projectile_effect_id requires a directional_str effect on an active skill without shuriken_projectile";
+                    return false;
+                }
+            }
             if (skill.passive && (sounds.count(entry.first) || !skill.hitWavPath.empty())) {
                 error = "passive skill must have no presentation sound";
                 return false;
@@ -945,6 +971,13 @@ const PresentationCatalog& Catalog()
 } // namespace
 
 const SkillPresentation* FindSkillPresentation(int skillId)
+{
+    const SkillPresentation* presentation = FindSkillPresentationEntry(skillId);
+    // Entries without a name can configure individual effects alongside the legacy presentation.
+    return presentation && !presentation->name.empty() ? presentation : nullptr;
+}
+
+const SkillPresentation* FindSkillPresentationEntry(int skillId)
 {
     const auto& skills = Catalog().skills;
     const auto found = skills.find(skillId);

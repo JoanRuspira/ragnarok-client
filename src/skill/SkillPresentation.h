@@ -122,6 +122,8 @@ struct SkillEffectPresentation {
     std::map<int, int> skillLevelTints;
     bool groundPlane = false; // Project STR coordinates onto the world XZ plane.
     float rotationSpeed = 0.0f; // Additional STR rotation, in radians per second.
+    int strOrbitCopies = 1;
+    float strOrbitRadius = 0.0f; // World units around the attachment point.
     int strTravelMs = 0; // Fit one STR playback to the source-to-target flight.
     int strTravelFrames = 0; // Zero uses all available frames.
     float strTravelArcHeight = 0.0f; // Rise above the flight path in world units.
@@ -147,6 +149,8 @@ struct SkillPresentation {
     bool hitSoundEnabled = true;
     std::string hitWavPath; // Optional replacement for the default per-hit WAV.
     int damageNumberDelayMs = 0; // Additional display delay, independent of hit audio and effects.
+    bool shurikenProjectile = false;
+    int directionalProjectileEffectId = -1;
     bool showArrowProjectiles = true;
     bool sourcePresentation = true; // Caster motion, skill-name shout, and attached source effects.
     bool sourceServerNotified = false;
@@ -185,6 +189,7 @@ struct SkillSoundPresentation {
 
 // Returned definitions remain valid for the lifetime of the process.
 const SkillPresentation* FindSkillPresentation(int skillId);
+const SkillPresentation* FindSkillPresentationEntry(int skillId);
 const SkillEffectPresentation* FindSkillEffectPresentation(int effectId);
 const SkillSoundPresentation* FindSkillSoundPresentation(int skillId);
 bool IsServerSkillWaveIgnored(const std::string& wavPath);

@@ -5192,6 +5192,24 @@ bool CGameActor::IsFrenzyStatusActive(u32 now) const
         && (m_frenzyStatusDurationMs == 0 || now - m_frenzyStatusStartTick < m_frenzyStatusDurationMs);
 }
 
+void CGameActor::SetHallucinationWalkStatus(bool active, u32 remainingMs)
+{
+    const u32 now = timeGetTime();
+    if (!active || !IsHallucinationWalkStatusActive(now)) {
+        if (auto* pc = dynamic_cast<CPc*>(this)) {
+            pc->m_hallucinationWalkTrail.reset();
+        }
+    }
+    m_hallucinationWalkStatus = {active, now, active && remainingMs != 0xFFFFFFFFu ? remainingMs : 0u};
+}
+
+bool CGameActor::IsHallucinationWalkStatusActive(u32 now) const
+{
+    const auto& status = m_hallucinationWalkStatus;
+    return status.active && m_stateId != kDeathStateId
+        && (status.durationMs == 0 || now - status.startTick < status.durationMs);
+}
+
 void CGameActor::SetBloodsportStatus(bool active, u32 remainingMs)
 {
     m_bloodsportStatusActive = active;
@@ -5244,7 +5262,7 @@ void CGameActor::SetLoopingStatusEffect(int statusIndex, bool active, u32 remain
 {
     if (statusIndex < 0 || statusIndex >= static_cast<int>(m_loopingStatusEffects.size())) return;
     const size_t index = static_cast<size_t>(statusIndex);
-    LoopingStatusEffectTiming& status = m_loopingStatusEffects[index];
+    StatusEffectTiming& status = m_loopingStatusEffects[index];
     const int effectId = kLoopingStatusEffects[index].effectId;
     status.active = active && m_stateId != kDeathStateId;
     status.startTick = timeGetTime();
@@ -5476,7 +5494,7 @@ void CGameActor::ProcessStatusEffects()
     }
 
     for (size_t index = 0; index < m_loopingStatusEffects.size(); ++index) {
-        const LoopingStatusEffectTiming& status = m_loopingStatusEffects[index];
+        const StatusEffectTiming& status = m_loopingStatusEffects[index];
         if (!status.active) continue;
         const int effectId = kLoopingStatusEffects[index].effectId;
         if (status.durationMs != 0 && timeGetTime() - status.startTick >= status.durationMs) {
@@ -6049,6 +6067,7 @@ void CGameActor::SetState(int state) {
         }
         SetEnergyCoatStatus(false, 0);
         CancelRollingCutterCast();
+        SetHallucinationWalkStatus(false, 0);
         SetRollingCutterStatus(false);
         RemoveEffectById(kRagEffectRollingCutterCast);
         m_camouflageStatusActive = false;
@@ -7665,6 +7684,16 @@ bool CPc::EnsureBillboardTexture(float cameraLongitude)
     }
 
     return true;
+}
+
+std::shared_ptr<CTexture> CPc::RetainBillboardTexture()
+{
+    if (m_billboardTextureOwned) {
+        // Retained poses are immutable. The next pose gets a different texture.
+        m_sharedBillboardTexture.reset(m_billboardTexture);
+        m_billboardTextureOwned = 0;
+    }
+    return m_sharedBillboardTexture;
 }
 
 void CPc::WarmupCommonBillboardCache()

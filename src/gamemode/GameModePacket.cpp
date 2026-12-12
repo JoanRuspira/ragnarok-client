@@ -997,6 +997,7 @@ void ApplyStatusChangePacket(CGameMode& mode, int statusType, u32 actorId, bool 
     if ((statusType == kStatusTypeFrenzy || statusType == kStatusTypeBloodsport
             || statusType == kStatusTypeMilleniumShields || statusType == kStatusTypeEnergyCoat
             || statusType == kStatusTypeCamouflage || statusType == kStatusTypeRollingCutter
+            || statusType == kStatusTypeHallucinationWalk
             || loopingStatusIndex >= 0
             || sphereStatus || songStatusIndex >= 0) && actorId != 0) {
         CGameActor* actor = ResolveNotifyEffectActor(mode, actorId);
@@ -1007,6 +1008,7 @@ void ApplyStatusChangePacket(CGameMode& mode, int statusType, u32 actorId, bool 
             if (statusType == kStatusTypeFrenzy) actor->SetFrenzyStatus(active, remainingMs);
             else if (statusType == kStatusTypeBloodsport) actor->SetBloodsportStatus(active, remainingMs);
             else if (statusType == kStatusTypeEnergyCoat) actor->SetEnergyCoatStatus(active, remainingMs);
+            else if (statusType == kStatusTypeHallucinationWalk) actor->SetHallucinationWalkStatus(active, remainingMs);
             else if (statusType == kStatusTypeMilleniumShields) actor->SetMilleniumShieldsStatus(active, remainingMs);
             else if (loopingStatusIndex >= 0) actor->SetLoopingStatusEffect(loopingStatusIndex, active, remainingMs);
             else if (statusType == kStatusTypeRollingCutter) actor->SetRollingCutterStatus(active, value1);
@@ -3777,6 +3779,7 @@ void PrepareSameMapWarpReuse(CGameMode& mode)
     }
 
     player->CancelRepeatedSkillAttackMotion();
+    player->m_hallucinationWalkTrail.reset();
     player->CancelRollingCutterCast();
     player->SetRollingCutterStatus(false);
     player->RemoveEffectById(kRagEffectRollingCutterCast);
@@ -3859,6 +3862,9 @@ constexpr u16 kSkillIdQuagmire = 92;
 constexpr u16 kSkillIdDarkStrike = 340;
 constexpr u16 kSkillIdArrowRain = 1009;
 constexpr u16 kSkillIdVulcanArrow = 394;
+constexpr u16 kSkillIdTripleShuriken = 524;
+constexpr u16 kSkillIdDeathBlossomDamage = 939;
+constexpr u16 kSkillIdDeathBlossomInit = 940;
 constexpr int kEffectIdRhythmShootingShot = 50222;
 constexpr int kEffectIdSevereRainstormCast = 50224;
 constexpr int kEffectIdQuagmire = 95;
@@ -4138,31 +4144,61 @@ bool UsesArrowSkillProjectiles(u16 skillId, const CombatHitAudio& hit)
                 && skillId != kSpellFistAttackSkillId));
 }
 
-float ResolveSkillArrowTravelFrames(const CGameMode& mode, const CGameActor* sourceActor,
+struct SkillProjectile {
+    WorldProjectileVisual visual = WorldProjectileVisual::Arrow;
+    float travelFrames = 0.0f;
+    bool visible = true;
+    int directionalEffectId = -1;
+};
+
+SkillProjectile ResolveSkillProjectile(const CGameMode& mode, const CGameActor* sourceActor,
     const vector3d& targetPos, u16 skillId, const CombatHitAudio& hit)
 {
-    return mode.m_world && sourceActor && UsesArrowSkillProjectiles(skillId, hit)
-        ? ResolveRefProjectileTravelFrames(sourceActor->m_pos, targetPos) : 0.0f;
+    if (!mode.m_world || !sourceActor) return {};
+
+    // The server reports Death Blossom's area hits under a separate damage skill ID.
+    const u16 presentationId = skillId == kSkillIdDeathBlossomDamage ? kSkillIdDeathBlossomInit : skillId;
+    const SkillPresentation* presentation = FindSkillPresentationEntry(presentationId);
+    const bool visible = !presentation || presentation->showArrowProjectiles;
+    if (presentation && (presentation->shurikenProjectile || presentation->directionalProjectileEffectId >= 0)) {
+        constexpr float kShurikenFlightMs = 200.0f;
+        return {WorldProjectileVisual::Shuriken, kShurikenFlightMs / kWorldProjectileFrameMs, visible,
+            presentation->directionalProjectileEffectId};
+    }
+    return UsesArrowSkillProjectiles(skillId, hit)
+        ? SkillProjectile{WorldProjectileVisual::Arrow,
+            ResolveRefProjectileTravelFrames(sourceActor->m_pos, targetPos), visible}
+        : SkillProjectile{};
 }
 
-void SpawnSkillArrowProjectiles(CGameMode& mode, const CGameActor* sourceActor,
-    const vector3d& targetPos, u32 targetGid, float travelFrames, u16 hitCount,
-    const std::vector<u32>& hitDelays, const SkillPresentation* presentation)
+void SpawnScheduledProjectiles(CGameMode& mode, CGameActor* sourceActor,
+    const vector3d& targetPos, u32 targetGid, const SkillProjectile& projectile, u16 hitCount,
+    const std::vector<u32>& hitDelays, u16 skillId = 0)
 {
-    if (!mode.m_world || !sourceActor || travelFrames == 0.0f
-        || (presentation && !presentation->showArrowProjectiles)) return;
+    if (!mode.m_world || !sourceActor || projectile.travelFrames == 0.0f || !projectile.visible) return;
 
+    const size_t projectileCount = skillId == kSkillIdTripleShuriken ? 1 : hitCount;
     float nextLaunchFrame = 0.0f;
-    for (size_t hit = 0; hit < hitCount; ++hit) {
+    for (size_t hit = 0; hit < projectileCount; ++hit) {
         const float arrivalFrames = hit < hitDelays.size()
             ? static_cast<float>(hitDelays[hit]) / kWorldProjectileFrameMs : 0.0f;
         // A miss or immune target can have no damage-number timing.
-        const float scheduledLaunchFrame = arrivalFrames >= travelFrames ? arrivalFrames - travelFrames
+        const float scheduledLaunchFrame = arrivalFrames >= projectile.travelFrames
+            ? arrivalFrames - projectile.travelFrames
             : static_cast<float>(hit * kSkillHitNumberIntervalMs) / kWorldProjectileFrameMs;
-        // Keep arrows distinct when the display groups hits on the same frame.
+        // Keep projectiles distinct when the display groups hits on the same frame.
         const float delayFrames = (std::max)(nextLaunchFrame, scheduledLaunchFrame);
-        mode.m_world->SpawnProjectileEffect(sourceActor->m_pos, targetPos, targetGid,
-            WorldProjectileVisual::Arrow, travelFrames, delayFrames, sourceActor->m_gid);
+        if (projectile.directionalEffectId >= 0) {
+            if (CRagEffect* effect = sourceActor->LaunchEffect(projectile.directionalEffectId)) {
+                effect->SendMsg(effect, 14, reinterpret_cast<msgparam_t>(&targetPos), 0, 0);
+                const u32 delayMs = static_cast<u32>(std::round(delayFrames * kWorldProjectileFrameMs));
+                effect->SetStartDelayMs(delayMs);
+                if (hit > 0) effect->SuppressPresentationSound();
+            }
+        } else {
+            mode.m_world->SpawnProjectileEffect(sourceActor->m_pos, targetPos, targetGid,
+                projectile.visual, projectile.travelFrames, delayFrames, sourceActor->m_gid);
+        }
         nextLaunchFrame = delayFrames + 1.0f;
     }
 }
@@ -4771,7 +4807,8 @@ void EmitSkillImpactEffects(CGameActor* targetActor, u16 skillId, u16 hitCountRa
     if (!targetActor || (skillId == kGreatEchoSkillId && !landedHit)) {
         return;
     }
-    if (const SkillPresentation* presentation = FindSkillPresentation(skillId)) {
+    if (const SkillPresentation* presentation = FindSkillPresentationEntry(skillId);
+        presentation && (!presentation->name.empty() || !presentation->targetEffects.empty())) {
         if (!presentation->passive) {
             EmitSkillPresentationEffects(presentation->targetEffects, presentation->targetServerNotified,
                 hitCountRaw, [targetActor](int effectId) {
@@ -4910,8 +4947,8 @@ size_t PresentMultiHitAttack(CGameMode& mode, CGameActor* sourceActor, CGameActo
 
     targetActor->QueueDamageTotal(sourceActor, std::move(totalUpdates), actionType == kNotifyActMultiHitCriticalDamage);
     if (bowVolley) {
-        SpawnSkillArrowProjectiles(mode, sourceActor, targetActor->m_pos, targetActor->m_gid,
-            travelFrames, hitCount, hitDelays, nullptr);
+        SpawnScheduledProjectiles(mode, sourceActor, targetActor->m_pos, targetActor->m_gid,
+            {WorldProjectileVisual::Arrow, travelFrames}, hitCount, hitDelays);
     } else {
         SpawnAttackProjectile(mode, sourceActor, targetActor);
     }
@@ -5742,13 +5779,14 @@ void StartDirectedSkillBeginEffect(CGameActor* actor, int effectId, const vector
     }
 }
 
-void MaybeStartGrimtoothSourcePresentation(CGameActor* sourceActor, u32 srcGid, const vector3d& targetPos)
+void MaybeStartGrimtoothSourcePresentation(CGameActor* sourceActor, u32 srcGid, const vector3d& targetPos,
+    int attackMotionMs)
 {
     if (!sourceActor || !ShouldReplayGrimtoothSourcePresentation(srcGid)) {
         return;
     }
 
-    StartSkillSourceAnimation(sourceActor, &targetPos, kDefaultAttackMotionTime, kSkillIdGrimtooth);
+    StartSkillSourceAnimation(sourceActor, &targetPos, attackMotionMs, kSkillIdGrimtooth);
     StartDirectedSkillBeginEffect(sourceActor, static_cast<int>(kEffectIdGrimtooth), targetPos);
 }
 
@@ -5860,7 +5898,9 @@ void StartSkillSourceAnimation(CGameActor* actor, const vector3d* targetPos, int
     }
     InvalidateActorBillboard(actor);
 
-    CGameActor* effectActor = packetInfo.useTargetSlot && targetActor ? targetActor : actor;
+    const SkillPresentation* sourceConfig = presentation ? presentation : FindSkillPresentationEntry(skillId);
+    const bool useConfiguredSource = sourceConfig && (presentation || !sourceConfig->sourceEffects.empty());
+    CGameActor* effectActor = !useConfiguredSource && packetInfo.useTargetSlot && targetActor ? targetActor : actor;
     const auto launchSourceEffect = [effectActor, targetPos, skillLevel](int effectId) -> CRagEffect* {
         if (effectId <= 0) {
             return nullptr;
@@ -5872,22 +5912,22 @@ void StartSkillSourceAnimation(CGameActor* actor, const vector3d* targetPos, int
         }
         return effect;
     };
-    if (presentation) {
-        if (!presentation->passive) {
-            if (presentation->sourceServerNotified && targetPos) {
+    if (useConfiguredSource) {
+        if (!sourceConfig->passive && sourceConfig->sourcePresentation) {
+            if (sourceConfig->sourceServerNotified && targetPos) {
                 // Server effect packets carry only the caster. Supply the skill
                 // target to their existing instances without launching a copy.
                 for (CRagEffect* effect : effectActor->m_effectList) {
                     const SkillEffectPresentation* effectPresentation = effect
                         ? FindSkillEffectPresentation(effect->GetEffectType()) : nullptr;
-                    if (effect && std::find(presentation->sourceEffects.begin(), presentation->sourceEffects.end(),
-                            effect->GetEffectType()) != presentation->sourceEffects.end()
+                    if (effect && std::find(sourceConfig->sourceEffects.begin(), sourceConfig->sourceEffects.end(),
+                            effect->GetEffectType()) != sourceConfig->sourceEffects.end()
                         && effectPresentation && effectPresentation->renderer == SkillEffectPresentation::Renderer::DirectionalStr) {
                         effect->SendMsg(effect, 14, reinterpret_cast<msgparam_t>(targetPos), 0, 0);
                     }
                 }
             }
-            EmitSkillPresentationEffects(presentation->sourceEffects, presentation->sourceServerNotified,
+            EmitSkillPresentationEffects(sourceConfig->sourceEffects, sourceConfig->sourceServerNotified,
                 hitCount, launchSourceEffect);
         }
     } else if (packetInfo.launchUseSkill) {
@@ -6216,7 +6256,7 @@ static bool PlayConfiguredSkillSound(u16 skillId, SkillSoundPresentation::Trigge
 
 static void PlaySkillDamageSounds(CGameMode& mode, u16 skillId, u16 skillLevel, CGameActor* sourceActor,
     CGameActor* targetActor, const vector3d& position, int damage, u8 actionType,
-    std::vector<u32> hitDelays, const CombatHitAudio& hitAudio, bool positionDamage = false,
+    std::vector<u32> hitDelays, const CombatHitAudio& hitAudio, bool projectileHits, bool positionDamage = false,
     bool playElementImpactOnce = false)
 {
     // Skill audio keeps its existing trigger and timing. Only the generic
@@ -6245,8 +6285,6 @@ static void PlaySkillDamageSounds(CGameMode& mode, u16 skillId, u16 skillLevel, 
     const u32 intervalMs = GetWhiteDamageNumberSettings().delayBetweenNumbersMs;
     const bool whiteNumbers = targetActor && IsWhiteDamageNumber(ResolveCombatNumberKind(damage, actionType),
         ResolveCombatNumberColor(sourceActor, *targetActor, damage, actionType));
-    const bool projectileHits = UsesSoulStrikeProjectiles(skillId)
-        || (sourceActor && UsesArrowSkillProjectiles(skillId, hitAudio));
     u32 previousDelayMs = 0;
     for (size_t hitIndex = 0; hitIndex < hitDelays.size(); ++hitIndex) {
         u32 delayMs = static_cast<u32>(hitIndex) * intervalMs;
@@ -6711,7 +6749,7 @@ void HandleSkillDamageNotify(CGameMode& mode, const PacketView& packet)
             static_cast<unsigned int>(div),
             damage,
             static_cast<unsigned int>(actionType));
-        MaybeStartGrimtoothSourcePresentation(sourceActor, srcGid, targetActor->m_pos);
+        MaybeStartGrimtoothSourcePresentation(sourceActor, srcGid, targetActor->m_pos, attackMT);
     } else if (skillId != kSkillIdSevereRainstorm && skillId != kSkillIdSevereRainstormMelee
         && !FindHitTimedMeleeCast(sourceActor, skillId)
         && (skillId != kSkillIdVulcanArrow || damage == kSkillAnimationOnlyDamage)
@@ -6732,9 +6770,9 @@ void HandleSkillDamageNotify(CGameMode& mode, const PacketView& packet)
             static_cast<unsigned int>(div));
         return;
     }
-    const float arrowTravelFrames = ResolveSkillArrowTravelFrames(mode, sourceActor, targetActor->m_pos, skillId, hitAudio);
-    const u32 arrowImpactDelayMs = static_cast<u32>(std::ceil(arrowTravelFrames * kWorldProjectileFrameMs));
-    QueueCombatHitReaction(sourceActor, targetActor, attackedMT, damage, actionType, arrowImpactDelayMs);
+    const SkillProjectile projectile = ResolveSkillProjectile(mode, sourceActor, targetActor->m_pos, skillId, hitAudio);
+    const u32 flightMs = static_cast<u32>(std::ceil(projectile.travelFrames * kWorldProjectileFrameMs));
+    QueueCombatHitReaction(sourceActor, targetActor, attackedMT, damage, actionType, flightMs);
     EmitSkillImpactEffects(targetActor, skillId, displayHitCount, damage > 0 && actionType != kNotifyActLuckyDodge);
     if (skillId == kSkillIdHeal && damage > 0) {
         const int healEffectId = ResolveHealVisualEffectId(static_cast<u32>(damage));
@@ -6742,26 +6780,28 @@ void HandleSkillDamageNotify(CGameMode& mode, const PacketView& packet)
             targetActor->LaunchEffect(healEffectId, vector3d{}, 0.0f);
         }
     }
-    const u32 impactDelayMs = UsesSoulStrikeProjectiles(skillId) ? kSoulStrikeFirstImpactMs : arrowImpactDelayMs;
+    const bool soulStrike = UsesSoulStrikeProjectiles(skillId);
+    const u32 impactDelayMs = soulStrike ? kSoulStrikeFirstImpactMs : flightMs;
     const SkillPresentation* presentation = FindSkillPresentation(skillId);
     const u32 numberDelayMs = presentation ? static_cast<u32>(presentation->damageNumberDelayMs) : 0;
     const bool useAutospellProcPresentation = hasHitAudio && (packet.data[33] & kAutospellProcDamageFlag) != 0
         && UsesAutospellProcPresentation(skillId);
     std::vector<u32> hitDelays = EmitCombatNumbers(sourceActor, targetActor, damage, actionType, displayHitCount,
         impactDelayMs, numberDelayMs, useAutospellProcPresentation);
-    if (UsesSoulStrikeProjectiles(skillId)) {
+    if (soulStrike) {
         SpawnSoulStrikeProjectiles(mode, skillId, sourceActor, targetActor, targetActor->m_pos,
             displayHitCount, hitDelays);
     }
-    SpawnSkillArrowProjectiles(mode, sourceActor, targetActor->m_pos, targetActor->m_gid,
-        arrowTravelFrames, displayHitCount, hitDelays, presentation);
+    SpawnScheduledProjectiles(mode, sourceActor, targetActor->m_pos, targetActor->m_gid,
+        projectile, displayHitCount, hitDelays, skillId);
     StartVulcanArrowPresentation(skillId, sourceActor, targetActor, targetActor->m_pos, attackMT,
         displayHitCount, impactDelayMs, hitDelays);
     StartHitTimedMeleePresentation(skillId, sourceActor, targetActor, attackMT,
         displayHitCount, ReadLE32(packet.data + 12), hitDelays);
     EmitElementalHitEffects(sourceActor, targetActor, skillId, damage, actionType, hitDelays, hitAudio);
     PlaySkillDamageSounds(mode, skillId, level, sourceActor, targetActor, targetActor->m_pos,
-        damage, actionType, std::move(hitDelays), hitAudio, false, useAutospellProcPresentation);
+        damage, actionType, std::move(hitDelays), hitAudio, soulStrike || flightMs != 0,
+        false, useAutospellProcPresentation);
 
     DbgLog("[GameMode] skill damage opcode=0x%04X src=%u dst=%u skill=%u level=%u damage=%d div=%u type=%u kind=%d element=%d\n",
         packet.packetId,
@@ -6823,7 +6863,7 @@ void HandleSkillDamagePositionNotify(CGameMode& mode, const PacketView& packet)
                 damage,
                 cellX,
                 cellY);
-            MaybeStartGrimtoothSourcePresentation(sourceActor, srcGid, impactPos);
+            MaybeStartGrimtoothSourcePresentation(sourceActor, srcGid, impactPos, attackMT);
         } else if (skillId != kSkillIdSevereRainstorm && skillId != kSkillIdSevereRainstormMelee
             && !FindHitTimedMeleeCast(sourceActor, skillId)
             && (skillId != kSkillIdVulcanArrow || damage == kSkillAnimationOnlyDamage)
@@ -6842,15 +6882,16 @@ void HandleSkillDamagePositionNotify(CGameMode& mode, const PacketView& packet)
             cellY);
         return;
     }
-    const vector3d& arrowTargetPos = targetActor ? targetActor->m_pos : impactPos;
-    const float arrowTravelFrames = ResolveSkillArrowTravelFrames(mode, sourceActor, arrowTargetPos, skillId, hitAudio);
-    const u32 arrowImpactDelayMs = static_cast<u32>(std::ceil(arrowTravelFrames * kWorldProjectileFrameMs));
-    const u32 impactDelayMs = UsesSoulStrikeProjectiles(skillId) ? kSoulStrikeFirstImpactMs : arrowImpactDelayMs;
+    const vector3d& projectileTargetPos = targetActor ? targetActor->m_pos : impactPos;
+    const SkillProjectile projectile = ResolveSkillProjectile(mode, sourceActor, projectileTargetPos, skillId, hitAudio);
+    const u32 flightMs = static_cast<u32>(std::ceil(projectile.travelFrames * kWorldProjectileFrameMs));
+    const bool soulStrike = UsesSoulStrikeProjectiles(skillId);
+    const u32 impactDelayMs = soulStrike ? kSoulStrikeFirstImpactMs : flightMs;
     const SkillPresentation* presentation = FindSkillPresentation(skillId);
     const u32 numberDelayMs = presentation ? static_cast<u32>(presentation->damageNumberDelayMs) : 0;
     std::vector<u32> hitDelays;
     if (targetActor) {
-        QueueCombatHitReaction(sourceActor, targetActor, attackedMT, damage, actionType, arrowImpactDelayMs);
+        QueueCombatHitReaction(sourceActor, targetActor, attackedMT, damage, actionType, flightMs);
         EmitSkillImpactEffects(targetActor, skillId, displayHitCount, damage > 0 && actionType != kNotifyActLuckyDodge);
         hitDelays = EmitCombatNumbers(sourceActor, targetActor, damage, actionType, displayHitCount,
             impactDelayMs, numberDelayMs);
@@ -6862,12 +6903,12 @@ void HandleSkillDamagePositionNotify(CGameMode& mode, const PacketView& packet)
             }
         }
     }
-    if (UsesSoulStrikeProjectiles(skillId)) {
+    if (soulStrike) {
         SpawnSoulStrikeProjectiles(mode, skillId, sourceActor, targetActor, impactPos, displayHitCount, hitDelays);
     }
-    SpawnSkillArrowProjectiles(mode, sourceActor, arrowTargetPos, targetActor ? targetActor->m_gid : 0,
-        arrowTravelFrames, displayHitCount, hitDelays, presentation);
-    StartVulcanArrowPresentation(skillId, sourceActor, targetActor, arrowTargetPos, attackMT,
+    SpawnScheduledProjectiles(mode, sourceActor, projectileTargetPos, targetActor ? targetActor->m_gid : 0,
+        projectile, displayHitCount, hitDelays, skillId);
+    StartVulcanArrowPresentation(skillId, sourceActor, targetActor, projectileTargetPos, attackMT,
         displayHitCount, impactDelayMs, hitDelays);
     StartHitTimedMeleePresentation(skillId, sourceActor, targetActor, attackMT,
         displayHitCount, ReadLE32(packet.data + 12), hitDelays);
@@ -6875,7 +6916,7 @@ void HandleSkillDamagePositionNotify(CGameMode& mode, const PacketView& packet)
     EmitGroundSkillEffects(mode, skillId, level, impactPos, displayHitCount);
     EmitElementalHitEffects(sourceActor, targetActor, skillId, damage, actionType, hitDelays, hitAudio);
     PlaySkillDamageSounds(mode, skillId, level, sourceActor, targetActor, impactPos,
-        damage, actionType, std::move(hitDelays), hitAudio, true);
+        damage, actionType, std::move(hitDelays), hitAudio, soulStrike || flightMs != 0, true);
     DbgLog("[GameMode] skill damage pos src=%u dst=%u skill=%u level=%u damage=%d div=%u cell=(%d,%d)\n",
         srcGid,
         dstGid,

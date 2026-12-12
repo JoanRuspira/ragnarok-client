@@ -6,6 +6,7 @@
 #include "audio/CombatHitAudio.h"
 #include <array>
 #include <cstddef>
+#include <deque>
 #include <string>
 #include <vector>
 #include <list>
@@ -37,6 +38,7 @@ constexpr int kStatusTypeEnergyCoat = 31;
 constexpr int kStatusTypeMilleniumShields = 723;
 constexpr int kStatusTypeDarkClaw = 730; // EFST_DARKCROW
 constexpr int kStatusTypeVenomImpress = 328; // EFST_VENOMIMPRESS
+constexpr int kStatusTypeHallucinationWalk = 334; // EFST_HALLUCINATIONWALK
 constexpr int kStatusTypeCamouflage = 360; // EFST_CAMOUFLAGE
 constexpr int kStatusTypeSphere1 = 363; // EFST_SUMMON1
 constexpr int kStatusTypeSphere2 = 364; // EFST_SUMMON2
@@ -432,6 +434,8 @@ public:
     bool IsBloodsportStatusActive(u32 now) const;
     void SetEnergyCoatStatus(bool active, u32 remainingMs);
     bool IsEnergyCoatStatusActive(u32 now) const;
+    void SetHallucinationWalkStatus(bool active, u32 remainingMs);
+    bool IsHallucinationWalkStatusActive(u32 now) const;
     void SetMilleniumShieldsStatus(bool active, u32 remainingMs);
     bool IsMilleniumShieldsStatusActive(u32 now) const;
     static int FindLoopingStatusEffectIndex(int statusType);
@@ -486,12 +490,13 @@ private:
     };
     std::array<SongStatusTiming, 4> m_songStatuses{};
 
-    struct LoopingStatusEffectTiming {
+    struct StatusEffectTiming {
         bool active = false;
         u32 startTick = 0;
         u32 durationMs = 0;
     };
-    std::array<LoopingStatusEffectTiming, 2> m_loopingStatusEffects{};
+    std::array<StatusEffectTiming, 2> m_loopingStatusEffects{};
+    StatusEffectTiming m_hallucinationWalkStatus;
     int m_rollingCutterCount = 0;
     int m_rollingCutterCountBeforeCast = 0;
     std::optional<u32> m_rollingCutterSpinStartTick;
@@ -631,6 +636,27 @@ public:
     virtual void Render();
 };
 
+struct ActorBillboardGeometry {
+    int width;
+    int height;
+    int anchorX;
+    int anchorY;
+    tagRECT opaqueBounds;
+};
+
+struct HallucinationWalkAfterimage {
+    vector3d position;
+    ActorBillboardGeometry geometry;
+    std::shared_ptr<CTexture> texture;
+    u32 tick;
+};
+
+struct HallucinationWalkTrail {
+    vector3d lastPosition;
+    std::optional<HallucinationWalkAfterimage> pending;
+    std::deque<HallucinationWalkAfterimage> copies;
+};
+
 class CPc : public CGameActor {
 public:
     CPc();
@@ -640,6 +666,7 @@ public:
 
     void InvalidateBillboard();
     bool EnsureBillboardTexture(float cameraLongitude);
+    std::shared_ptr<CTexture> RetainBillboardTexture();
     void WarmupCommonBillboardCache();
 
     std::string m_imfName;
@@ -654,6 +681,7 @@ public:
     std::vector<CActRes*> m_actResList;
     CTexture* m_billboardTexture;
     std::shared_ptr<CTexture> m_sharedBillboardTexture;
+    std::unique_ptr<HallucinationWalkTrail> m_hallucinationWalkTrail;
     int m_billboardTextureOwned;
     // Logical sprite pixels; the texture can contain a 2x raster of this surface.
     int m_billboardTextureWidth;

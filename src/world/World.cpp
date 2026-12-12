@@ -1883,7 +1883,8 @@ public:
         if (!m_initializedTravel) {
             const bool requiresLiveSource = m_visual == WorldProjectileVisual::SoulStrike
                 || m_visual == WorldProjectileVisual::MagicTomahawk;
-            if (m_sourceGid != 0 && (requiresLiveSource || m_visual == WorldProjectileVisual::Arrow)) {
+            if (m_sourceGid != 0 && (requiresLiveSource || m_visual == WorldProjectileVisual::Arrow
+                    || m_visual == WorldProjectileVisual::Shuriken)) {
                 const bool foundSource = ResolveLiveActorPosition(m_sourceGid, &m_startPos);
                 if (!foundSource && requiresLiveSource) return 0;
             }
@@ -1994,6 +1995,19 @@ public:
                 DbgLog("[Projectile] render skipped visual=soul-strike reason=no-wisp-texture\n");
                 m_loggedTextureFailure = true;
             }
+            return;
+        }
+
+        if (m_visual == WorldProjectileVisual::Shuriken) {
+            const float pixelRatio = anchor.oow * g_renderer.m_hpc / 7.0f;
+            if (!std::isfinite(pixelRatio) || pixelRatio <= 0.0f) return;
+            constexpr float kShurikenSize = 24.0f;
+            const float size = kShurikenSize * pixelRatio;
+            const float angle = m_travelProgress * 2.0f * kPi;
+            const float alpha = (std::min)(1.0f, m_travelProgress * 5.0f)
+                * (std::min)(1.0f, (1.0f - m_travelProgress) * 5.0f);
+            SubmitScreenSpaceRotatedQuad(anchor, texture, std::cos(angle), std::sin(angle), size, size,
+                (static_cast<u32>(alpha * 255.0f) << 24) | 0x00FFFFFFu, D3DBLEND_INVSRCALPHA, anchor.oow);
             return;
         }
 
@@ -2280,6 +2294,13 @@ private:
 
     CTexture* ResolveTexture() const
     {
+        if (m_visual == WorldProjectileVisual::Shuriken) {
+            // The GRF path uses CP949 for the UI directory and the item name.
+            CTexture* texture = g_texMgr.GetMaskedTexture("data\\texture\\"
+                "\xC0\xAF\xC0\xFA\xC0\xCE\xC5\xCD\xC6\xE4\xC0\xCC\xBD\xBA"
+                "\\item\\\xBC\xF6\xB8\xAE\xB0\xCB.bmp");
+            return texture == &CTexMgr::s_dummy_texture ? nullptr : texture;
+        }
         if (IsReturningWeapon()) {
             CTexture* texture = m_visual == WorldProjectileVisual::MagicTomahawk
                 ? g_texMgr.GetMaskedTexture(kTomahawkTexturePath)
@@ -3309,6 +3330,43 @@ void RenderEnergyCoatAura(const CWorld::BillboardScreenEntry& entry, u32 actorAl
     }
 }
 
+bool SubmitActorBillboard(const CWorld::BillboardScreenEntry& entry, CTexture* texture, u32 color,
+    float offsetX = 0.0f, float offsetY = 0.0f, D3DBLEND destBlend = D3DBLEND_INVSRCALPHA,
+    bool useFaceBlend = false)
+{
+    RPFace* face = g_renderer.BorrowNullRP();
+    if (!face) {
+        return false;
+    }
+
+    face->primType = D3DPT_TRIANGLESTRIP;
+    face->verts = face->m_verts;
+    face->numVerts = 4;
+    face->indices = nullptr;
+    face->numIndices = 0;
+    face->tex = texture;
+    face->mtPreset = 0;
+    face->cullMode = D3DCULL_NONE;
+    face->srcAlphaMode = D3DBLEND_SRCALPHA;
+    face->destAlphaMode = destBlend;
+    face->alphaSortKey = entry.depthKey;
+
+    tlvertex3d* verts = face->m_verts;
+    for (int index = 0; index < 4; ++index) {
+        verts[index].x = entry.renderX[index] + offsetX;
+        verts[index].y = entry.renderY[index] + offsetY;
+        verts[index].z = (std::max)(0.0f, entry.renderZ[index] - kActorBillboardDepthBias);
+        verts[index].oow = entry.renderOow[index];
+        verts[index].color = color;
+        verts[index].specular = 0xFF000000u;
+        verts[index].tu = entry.renderU[index];
+        verts[index].tv = entry.renderV[index];
+    }
+
+    g_renderer.AddRP(face, 1, useFaceBlend);
+    return true;
+}
+
 bool RenderCachedBillboard(const CWorld::BillboardScreenEntry& entry)
 {
     CPc* actor = entry.actor;
@@ -3367,44 +3425,7 @@ bool RenderCachedBillboard(const CWorld::BillboardScreenEntry& entry)
 
     const auto submit = [&](u32 color, float offsetX, float offsetY, D3DBLEND destBlend,
         bool useFaceBlend = false) {
-        RPFace* face = g_renderer.BorrowNullRP();
-        if (!face) {
-            return false;
-        }
-
-        face->primType = D3DPT_TRIANGLESTRIP;
-        face->verts = face->m_verts;
-        face->numVerts = 4;
-        face->indices = nullptr;
-        face->numIndices = 0;
-        face->tex = actor->m_billboardTexture;
-        face->mtPreset = 0;
-        face->cullMode = D3DCULL_NONE;
-        face->srcAlphaMode = D3DBLEND_SRCALPHA;
-        face->destAlphaMode = destBlend;
-        face->alphaSortKey = 0.0f;
-
-        tlvertex3d* verts = face->m_verts;
-        for (int index = 0; index < 4; ++index) {
-            verts[index].x = entry.renderX[index] + offsetX;
-            verts[index].y = entry.renderY[index] + offsetY;
-        }
-        for (int index = 0; index < 4; ++index) {
-            verts[index].z = (std::max)(0.0f, entry.renderZ[index] - kActorBillboardDepthBias);
-            verts[index].oow = entry.renderOow[index];
-            verts[index].color = color;
-            verts[index].specular = 0xFF000000u;
-        }
-
-        for (int index = 0; index < 4; ++index) {
-            verts[index].tu = entry.renderU[index];
-            verts[index].tv = entry.renderV[index];
-        }
-
-        face->alphaSortKey = entry.depthKey;
-
-        g_renderer.AddRP(face, 1, useFaceBlend);
-        return true;
+        return SubmitActorBillboard(entry, actor->m_billboardTexture, color, offsetX, offsetY, destBlend, useFaceBlend);
     };
     RenderEnergyCoatAura(entry, alpha, now);
     const bool rendered = submit(billboardColor, 0.0f, 0.0f, D3DBLEND_INVSRCALPHA);
@@ -3449,35 +3470,29 @@ bool RenderCachedBillboard(const CWorld::BillboardScreenEntry& entry)
     return rendered;
 }
 
-bool BuildBillboardRenderEntry(CPc* actor,
+ActorBillboardGeometry GetActorBillboardGeometry(const CPc& actor)
+{
+    return {actor.m_billboardTextureWidth, actor.m_billboardTextureHeight,
+        actor.m_billboardAnchorX, actor.m_billboardAnchorY, actor.m_billboardOpaqueBounds};
+}
+
+bool ProjectActorBillboard(const vector3d& position,
+    const ActorBillboardGeometry& geometry,
+    const CTexture& texture,
+    bool isPc,
     const matrix& viewMatrix,
-    float cameraLongitude,
     float zoom,
     CWorld::BillboardScreenEntry* outEntry)
 {
-    if (!actor || !outEntry) {
-        return false;
-    }
+    const float textureWidth = static_cast<float>((std::max)(1, geometry.width));
+    const float textureHeight = static_cast<float>((std::max)(1, geometry.height));
+    const float anchorX = static_cast<float>(geometry.anchorX);
+    const float anchorY = static_cast<float>((std::max)(1, geometry.anchorY));
 
-    if (!actor->m_isVisible || actor->IsHidingOrCloaked()) {
-        return false;
-    }
-    if (!actor->EnsureBillboardTexture(cameraLongitude) || !actor->m_billboardTexture) {
-        return false;
-    }
-
-    const float textureWidth = static_cast<float>((std::max)(1, actor->m_billboardTextureWidth));
-    const float textureHeight = static_cast<float>((std::max)(1, actor->m_billboardTextureHeight));
-    const float anchorX = static_cast<float>(actor->m_billboardAnchorX);
-    const float anchorY = static_cast<float>((std::max)(1, actor->m_billboardAnchorY));
-    if (textureWidth <= 0.0f || textureHeight <= 0.0f) {
-        return false;
-    }
-
-    const int opaqueLeftPx = actor->m_billboardOpaqueBounds.left;
-    const int opaqueTopPx = actor->m_billboardOpaqueBounds.top;
-    const int opaqueRightPx = actor->m_billboardOpaqueBounds.right;
-    const int opaqueBottomPx = actor->m_billboardOpaqueBounds.bottom;
+    const int opaqueLeftPx = geometry.opaqueBounds.left;
+    const int opaqueTopPx = geometry.opaqueBounds.top;
+    const int opaqueRightPx = geometry.opaqueBounds.right;
+    const int opaqueBottomPx = geometry.opaqueBounds.bottom;
 
     float leftPixels = 0.0f;
     float topPixels = 0.0f;
@@ -3489,7 +3504,7 @@ bool BuildBillboardRenderEntry(CPc* actor,
         rightPixels = static_cast<float>(opaqueRightPx);
         bottomPixels = static_cast<float>(opaqueBottomPx);
     }
-    if (actor->m_isPc == 0) {
+    if (!isPc) {
         bottomPixels = (std::max)(bottomPixels, anchorY + 1.0f);
     }
 
@@ -3512,7 +3527,7 @@ bool BuildBillboardRenderEntry(CPc* actor,
     }
 
     tlvertex3d projectedBase{};
-    if (!ProjectPoint(g_renderer, viewMatrix, actor->m_pos, &projectedBase)) {
+    if (!ProjectPoint(g_renderer, viewMatrix, position, &projectedBase)) {
         return false;
     }
 
@@ -3532,7 +3547,7 @@ bool BuildBillboardRenderEntry(CPc* actor,
     }
     const float depthBiasWorld = (std::max)(kPlayerBillboardDepthWorldBiasMin,
         (std::min)(kPlayerBillboardDepthWorldBiasMax, worldHeight * kPlayerBillboardDepthWorldBiasScale));
-    const vector3d depthAnchorBase = AddVec3(actor->m_pos, ScaleVec3(depthUp, topUnits * kPlayerBillboardDepthHeightBiasFactor));
+    const vector3d depthAnchorBase = AddVec3(position, ScaleVec3(depthUp, topUnits * kPlayerBillboardDepthHeightBiasFactor));
     tlvertex3d projectedDepthBase{};
     const float baseTopForwardBiasWorld = depthBiasWorld * kPlayerBillboardTopDepthForwardBiasScale * kPlayerBillboardDepthHeightBiasFactor;
     const vector3d depthBiasedBase = AddVec3(
@@ -3543,10 +3558,10 @@ bool BuildBillboardRenderEntry(CPc* actor,
     }
 
     const vector3d renderVerts[4] = {
-        AddVec3(AddVec3(actor->m_pos, ScaleVec3(renderUp, topUnits)), ScaleVec3(renderRight, -leftUnits)),
-        AddVec3(AddVec3(actor->m_pos, ScaleVec3(renderUp, topUnits)), ScaleVec3(renderRight, rightUnits)),
-        AddVec3(AddVec3(actor->m_pos, ScaleVec3(renderUp, -bottomUnits)), ScaleVec3(renderRight, -leftUnits)),
-        AddVec3(AddVec3(actor->m_pos, ScaleVec3(renderUp, -bottomUnits)), ScaleVec3(renderRight, rightUnits)),
+        AddVec3(AddVec3(position, ScaleVec3(renderUp, topUnits)), ScaleVec3(renderRight, -leftUnits)),
+        AddVec3(AddVec3(position, ScaleVec3(renderUp, topUnits)), ScaleVec3(renderRight, rightUnits)),
+        AddVec3(AddVec3(position, ScaleVec3(renderUp, -bottomUnits)), ScaleVec3(renderRight, -leftUnits)),
+        AddVec3(AddVec3(position, ScaleVec3(renderUp, -bottomUnits)), ScaleVec3(renderRight, rightUnits)),
     };
 
     tlvertex3d projectedRenderVerts[4]{};
@@ -3565,10 +3580,10 @@ bool BuildBillboardRenderEntry(CPc* actor,
         renderMaxY = (std::max)(renderMaxY, projected.y);
     }
 
-    const float fullTopUnits = (actor->m_isPc != 0 ? kActorBillboardScaleAnchorY : anchorY) * unitsPerPixel;
+    const float fullTopUnits = (isPc ? kActorBillboardScaleAnchorY : anchorY) * unitsPerPixel;
     const float visibleBottomUnits = bottomUnits;
-    const vector3d fullDepthTopCenter = AddVec3(actor->m_pos, ScaleVec3(depthUp, fullTopUnits));
-    const vector3d fullDepthBottomCenter = AddVec3(actor->m_pos, ScaleVec3(depthUp, -visibleBottomUnits));
+    const vector3d fullDepthTopCenter = AddVec3(position, ScaleVec3(depthUp, fullTopUnits));
+    const vector3d fullDepthBottomCenter = AddVec3(position, ScaleVec3(depthUp, -visibleBottomUnits));
     tlvertex3d projectedDepthTop{};
     {
         const vector3d depthBiasedTop = AddVec3(
@@ -3589,11 +3604,10 @@ bool BuildBillboardRenderEntry(CPc* actor,
     // Actor dimensions are logical sprite pixels; the uploaded pose can be 2x.
     // Legacy D3D also pads textures to powers of two. Sample only the uploaded
     // region, while retaining the same geometry and attachment anchors.
-    const CTexture* texture = actor->m_billboardTexture;
-    const float uAdjust = texture->m_w > 0
-        ? static_cast<float>(texture->m_surfaceUpdateWidth) / texture->m_w : 1.0f;
-    const float vAdjust = texture->m_h > 0
-        ? static_cast<float>(texture->m_surfaceUpdateHeight) / texture->m_h : 1.0f;
+    const float uAdjust = texture.m_w > 0
+        ? static_cast<float>(texture.m_surfaceUpdateWidth) / texture.m_w : 1.0f;
+    const float vAdjust = texture.m_h > 0
+        ? static_cast<float>(texture.m_surfaceUpdateHeight) / texture.m_h : 1.0f;
     const float u0 = leftPixels / textureWidth * uAdjust;
     const float v0 = topPixels / textureHeight * vAdjust;
     const float u1 = rightPixels / textureWidth * uAdjust;
@@ -3617,7 +3631,6 @@ bool BuildBillboardRenderEntry(CPc* actor,
     outEntry->renderU[3] = u1;
     outEntry->renderV[3] = v1;
 
-    outEntry->actor = actor;
     outEntry->screenY = projectedBase.y;
     outEntry->depthKey = minRenderOow;
     outEntry->left = renderMinX;
@@ -3631,6 +3644,90 @@ bool BuildBillboardRenderEntry(CPc* actor,
     outEntry->baseZ = projectedDepthBase.z;
     outEntry->baseOow = projectedDepthBase.oow;
     return true;
+}
+
+bool BuildBillboardRenderEntry(CPc* actor,
+    const matrix& viewMatrix,
+    float cameraLongitude,
+    float zoom,
+    CWorld::BillboardScreenEntry* outEntry)
+{
+    if (!actor || !outEntry || !actor->m_isVisible || actor->IsHidingOrCloaked()) {
+        return false;
+    }
+    if (!actor->EnsureBillboardTexture(cameraLongitude) || !actor->m_billboardTexture) {
+        return false;
+    }
+    outEntry->actor = actor;
+    return ProjectActorBillboard(actor->m_pos, GetActorBillboardGeometry(*actor),
+        *actor->m_billboardTexture, actor->m_isPc != 0, viewMatrix, zoom, outEntry);
+}
+
+void RenderHallucinationWalkTrail(CPc& actor, const matrix& viewMatrix, float zoom, u32 now)
+{
+    constexpr size_t kCopyCount = 5;
+    constexpr u32 kSampleIntervalMs = 200;
+    constexpr u32 kFadeDurationMs = 1000;
+    constexpr u32 kPeakAlpha = 166;
+
+    if (!g_session.m_isEffectOn || !actor.m_isVisibleBody || actor.m_vanishTime != 0
+        || !actor.IsHallucinationWalkStatusActive(now)) {
+        actor.m_hallucinationWalkTrail.reset();
+        return;
+    }
+    if (!actor.m_hallucinationWalkTrail) {
+        if (actor.m_isMoving) {
+            actor.m_hallucinationWalkTrail = std::make_unique<HallucinationWalkTrail>();
+            actor.m_hallucinationWalkTrail->lastPosition = actor.m_pos;
+        }
+        return;
+    }
+
+    auto& trail = *actor.m_hallucinationWalkTrail;
+    const float dx = actor.m_pos.x - trail.lastPosition.x;
+    const float dz = actor.m_pos.z - trail.lastPosition.z;
+    trail.lastPosition = actor.m_pos;
+    // An abrupt position correction should start a fresh trail.
+    if (dx * dx + dz * dz > zoom * zoom) {
+        trail.pending.reset();
+        trail.copies.clear();
+        return;
+    }
+
+    while (!trail.copies.empty() && now - trail.copies.front().tick >= kFadeDurationMs) {
+        trail.copies.pop_front();
+    }
+    if (trail.pending && now - trail.pending->tick >= kFadeDurationMs) {
+        trail.pending.reset();
+    }
+
+    // A sampled pose becomes visible after the actor moves away from its anchor.
+    if (trail.pending && (actor.m_pos.x != trail.pending->position.x
+            || actor.m_pos.z != trail.pending->position.z)) {
+        if (trail.copies.size() == kCopyCount) {
+            trail.copies.pop_front();
+        }
+        trail.copies.push_back(std::move(*trail.pending));
+        trail.pending.reset();
+    }
+    if (actor.m_isMoving && (dx != 0.0f || dz != 0.0f) && !trail.pending
+        && (trail.copies.empty() || now - trail.copies.back().tick >= kSampleIntervalMs)) {
+        if (auto texture = actor.RetainBillboardTexture()) {
+            trail.pending = HallucinationWalkAfterimage{
+                actor.m_pos, GetActorBillboardGeometry(actor), std::move(texture), now};
+        }
+    }
+
+    const u32 peakAlpha = actor.m_camouflageStatusActive ? kPeakAlpha / 2u : kPeakAlpha;
+    for (const auto& copy : trail.copies) {
+        CWorld::BillboardScreenEntry entry{};
+        if (ProjectActorBillboard(copy.position, copy.geometry, *copy.texture,
+                actor.m_isPc != 0, viewMatrix, zoom, &entry)) {
+            const u32 age = now - copy.tick;
+            const u32 alpha = peakAlpha * (kFadeDurationMs - age) / kFadeDurationMs;
+            SubmitActorBillboard(entry, copy.texture.get(), (alpha << 24) | 0xFFFFFFu);
+        }
+    }
 }
 
 bool CompareBillboardRenderEntry(const CWorld::BillboardScreenEntry& lhs, const CWorld::BillboardScreenEntry& rhs)
@@ -6802,10 +6899,6 @@ void CWorld::RenderActors(const matrix& viewMatrix, float cameraLongitude)
     const double billboardBuildStartMs = WorldNowMs();
 
     auto enqueueRenderActor = [&](CGameActor* actor) {
-        if (!actor || !actor->m_isVisible) {
-            return;
-        }
-
         CPc* pc = dynamic_cast<CPc*>(actor);
         if (!pc || IsPortalActorJob(pc->m_job)) {
             return;
@@ -6813,6 +6906,7 @@ void CWorld::RenderActors(const matrix& viewMatrix, float cameraLongitude)
 
         BillboardScreenEntry entry{};
         if (!BuildBillboardRenderEntry(pc, viewMatrix, cameraLongitude, zoom, &entry)) {
+            pc->m_hallucinationWalkTrail.reset();
             return;
         }
 
@@ -6839,6 +6933,7 @@ void CWorld::RenderActors(const matrix& viewMatrix, float cameraLongitude)
     ++s_attachedActorRenderFrame;
     for (const BillboardScreenEntry& entry : renderEntries) {
         RenderActorShadow(*this, entry, viewMatrix, zoom);
+        RenderHallucinationWalkTrail(*entry.actor, viewMatrix, zoom, now);
         if (entry.actor && entry.actor->m_cartEffect) {
             static std::map<u32, int> s_cartRenderLoopLogs;
             if (entry.actor->m_gid != g_session.m_gid && s_cartRenderLoopLogs[entry.actor->m_gid] < 8) {

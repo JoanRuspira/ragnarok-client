@@ -44,6 +44,7 @@ inline constexpr std::uint16_t kSkillIdSevereRainstorm = 2418;
 inline constexpr std::uint16_t kSkillIdSevereRainstormMelee = 2516;
 inline constexpr std::uint16_t kGreatEchoSkillId = 2426;
 inline constexpr char kArrowHitWave[] = "data\\wav\\_hit_arrow.wav";
+inline constexpr char kDaggerHitWave[] = "data\\wav\\_hit_dagger.wav";
 
 struct CombatWeaponInfo {
     int firstItemId;
@@ -142,7 +143,7 @@ inline const char* CombatNeutralWeaponWave(const CombatHitAudio& hit, std::uint3
 
     switch (CombatImpactWeaponType(hit)) {
     case 1: // Dagger / katar.
-    case 16: return "data\\wav\\_hit_dagger.wav";
+    case 16: return kDaggerHitWave;
     case 2: // One/two-handed swords.
     case 3: return "data\\wav\\_hit_sword.wav";
     case 4: // One/two-handed spears.
@@ -216,11 +217,25 @@ inline std::array<const char*, 3> CombatHitWaves(const CombatHitAudio& hit,
     }
     // Great Echo has its own presentation and consumes no arrows.
     if (skillId == kGreatEchoSkillId) return {};
+    const int impactWeaponType = CombatImpactWeaponType(hit);
+    const bool rangedArrowSkill = skillId != 0 && hit.player && hit.longRange && impactWeaponType == 11;
+    switch (skillId) {
+    case 523: // SK_AS_SHURIKEN
+    case 524: // SK_AS_TRIPLE_SHURIKEN
+    case 379: // SK_EX_SOULDESTROYER
+    case 940: // SK_EX_DEATH_BLOSSOM_INIT
+    case 939: { // SK_EX_DEATH_BLOSSOM
+        // Use one fixed weapon impact and retain the physical hit's elemental layer.
+        const char* elementWave = hit.kind == CombatDamageKind::Physical && !rangedArrowSkill && hit.element > 0
+            ? CombatElementWave(hit.element, true) : nullptr;
+        return { kDaggerHitWave, elementWave, nullptr };
+    }
+    default:
+        break;
+    }
     if (UsesRangedInstrumentSkillImpact(skillId, hit)) {
         return { CombatWeaponWave(hit.weaponType, randomValue, skillId), kArrowHitWave, nullptr };
     }
-    const int impactWeaponType = CombatImpactWeaponType(hit);
-    const bool rangedArrowSkill = skillId != 0 && hit.player && hit.longRange && impactWeaponType == 11;
     const bool spellFistAttack = skillId == kSpellFistAttackSkillId;
     if (hit.kind == CombatDamageKind::Magic) {
         const SkillDamageAudio* skill = FindSkillDamageAudio(skillId);

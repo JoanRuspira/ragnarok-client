@@ -7297,6 +7297,7 @@ void EnsureBootstrapSelfActor(CGameMode& mode)
                 actor->SetLoopingStatusEffect(loopingStatusIndex, true, remainingMs);
             }
             if (status.statusType == kStatusTypeEnergyCoat) actor->SetEnergyCoatStatus(true, remainingMs);
+            if (status.statusType == kStatusTypeHallucinationWalk) actor->SetHallucinationWalkStatus(true, remainingMs);
             if (status.statusType == kStatusTypeCamouflage) actor->m_camouflageStatusActive = true;
             if (const int songStatusIndex = CGameActor::FindSongStatusIndex(status.statusType); songStatusIndex >= 0) {
                 actor->SetSongStatus(songStatusIndex, true, remainingMs, false);

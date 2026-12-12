@@ -15,7 +15,9 @@
 -- source_presentation = false skips caster motion, skill-name shouts, and casting/source effects.
 -- shout overrides the exact overhead text, including punctuation; omitted uses name plus "!!".
 -- damage_number_delay_ms = 0 adds a display-only delay to skill damage numbers.
--- show_arrow_projectiles = false hides travelling arrows for this skill.
+-- show_arrow_projectiles = false hides travelling arrows and shuriken for this skill.
+-- shuriken_projectile = true adds a spinning shuriken. Omit name to keep the legacy skill presentation.
+-- directional_projectile_effect_id uses a directional STR in place of the built-in projectile.
 -- casting effects attach to the caster for the cast's duration and stop together.
 -- casting_ground effects share that lifetime but stay at the targeted ground cell.
 -- Add casting_ground = { { effect_id = 50048 } } to reuse the shared ground circle.
@@ -38,6 +40,8 @@
 -- STR effects can set hue_shift_degrees = 0..360; omitted or 0 keeps original colors.
 -- saturation_percent = 100 (default) keeps STR colors; 0 gives a white/gray glow.
 -- ground_plane = true lays an STR flat on the ground; rotation_speed is radians per second.
+-- orbit_radius places the primary STR in a horizontal orbit in world units.
+-- orbit_copies spaces copies evenly around the circle, with one revolution per playback.
 -- play_count = 1 (default) sets total STR playbacks; use 2 to play twice, then stop.
 -- start_frame = 0 (default) selects the first authored STR frame to play.
 -- end_frame limits playback to frames before that index. Omit it to play through the end.
@@ -223,6 +227,18 @@ return {
         },
         [870] = { -- SK_EX_DANCINGBLADES
             wav = [[data\wav\effect\laziness.wav]],
+            trigger = "no_damage",
+        },
+        [214] = { -- SK_AS_PHANTOMMENACE
+            wav = [[data\wav\effect\]] .. "t_\191\181\200\165.wav",
+            trigger = "no_damage",
+        },
+        [2035] = { -- SK_EX_HALLUCINATIONWALK
+            wav = [[data\wav\effect\]] .. "t_\186\175\189\197.wav",
+            trigger = "no_damage",
+        },
+        [2290] = { -- SK_EX_INVISIBILITY
+            wav = [[data\wav\effect\]] .. "s\198\247\192\204\193\240\185\246\189\186\197\205.wav",
             trigger = "no_damage",
         },
         [5001] = { -- SK_EX_DARKCLAW
@@ -2993,6 +3009,99 @@ return {
                 -- { effect_id = 20 },
             },
         },
+        [137] = { -- SK_AS_GRIMTOOTH
+            name = "Grimtooth",
+            skill_motion_type = 2,
+            motion_type = 2,
+            target = {
+                {
+                    effect_id = 50344,
+                    str = [[data\texture\effect\new_windcutter\new_windcutter_target\new_windcutter_target.str]],
+                    delay_ms = 500,
+                },
+            },
+        },
+        [214] = { -- SK_AS_PHANTOMMENACE
+            name = "Phantom Menace",
+            skill_motion_type = 2,
+            motion_type = 2,
+            source = {
+                {
+                    effect_id = 50345,
+                    str = [[data\texture\effect\overslash\overslash\overslash.str]],
+                },
+                {
+                    effect_id = 50346,
+                    str = [[data\texture\effect\new_mandragora\new_mandragora_bottom\new_mandragora_bottom.str]],
+                    bottom_effect = true,
+                },
+            },
+        },
+        [523] = { -- SK_AS_SHURIKEN
+            shuriken_projectile = true,
+            show_arrow_projectiles = true,
+        },
+        [524] = { -- SK_AS_TRIPLE_SHURIKEN
+            directional_projectile_effect_id = 50352,
+            show_arrow_projectiles = true,
+            source = {
+                {
+                    effect_id = 50354,
+                    str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast\new_fatal_menace_cast.str]],
+                    saturation_percent = 0,
+                    tint = 0x4080FF,
+                },
+            },
+            target = {
+                {
+                    effect_id = 50353,
+                    str = [[data\texture\effect\allbloom\allbloom_cast\allbloom_cast.str]],
+                    wav = [[data\wav\effect\tr_roseblossom_rose.wav]],
+                    delay_ms = 200, -- Match the first projectile impact.
+                },
+            },
+        },
+        [379] = { -- SK_EX_SOULDESTROYER
+            shuriken_projectile = true,
+            show_arrow_projectiles = true,
+        },
+        [940] = { -- SK_EX_DEATH_BLOSSOM_INIT
+            shuriken_projectile = true,
+            show_arrow_projectiles = true,
+        },
+        [2035] = { -- SK_EX_HALLUCINATIONWALK
+            name = "Hallucination Walk",
+            source = {
+                {
+                    effect_id = 50347,
+                    str = [[data\texture\effect\shadow_exceed\shadow_exceed\shadow_exceed.str]],
+                },
+                {
+                    effect_id = 50348,
+                    str = [[data\texture\effect\deepblindtrap\deepblindtrap_cast\deepblindtrap_cast.str]],
+                },
+            },
+        },
+        [2290] = { -- SK_EX_INVISIBILITY
+            name = "Mirage Dance",
+            source = {
+                {
+                    effect_id = 50349,
+                    str = [[data\texture\effect\enchanting_shadow\enchanting_shadow_bottom\new_enchanting_shadow_bottom.str]],
+                    bottom_effect = true,
+                },
+                {
+                    effect_id = 50350,
+                    str = [[data\texture\effect\enchanting_shadow\enchanting_shadow\new_enchanting_shadow.str]],
+                },
+                {
+                    effect_id = 50351,
+                    str = [[data\texture\effect\shadow_exceed\shadow_exceed\shadow_exceed_f_shadow.str]],
+                    orbit_copies = 4,
+                    orbit_radius = 10.0,
+                },
+            },
+        },
         [2036] = { -- SK_AS_ROLLINGCUTTER
             name = "Rolling Cutter",
             skill_motion_type = 2,
@@ -3948,9 +4057,10 @@ return {
                     tint = 0x40E0D0,
                     directions = {
                         {
-                            str = [[data\texture\effect\roseblossom\roseblossom_shot\roseblossom_shot.str]],
-                            origin_x = 0, origin_y = -60,
-                            end_x = -300, end_y = -60,
+                            str = [[data\texture\effect\wooden_warrior\wooden_attack\wooden_attack\wooden_attack.str]],
+                            -- Map the wood's starting point and the trail's leading edge to the actors.
+                            origin_x = 49, origin_y = -80,
+                            end_x = -235, end_y = -80,
                         },
                     },
                 },
@@ -3959,14 +4069,14 @@ return {
                 {
                     effect_id = 50215,
                     str = [[data\texture\effect\new_aimedbolt\new_aimedbolt_target_loop\new_aimedbolt_target_loop.str]],
-                    saturation_percent = 0,
-                    tint = 0x40E0D0,
+                    -- saturation_percent = 0,
+                    -- tint = 0x40E0D0,
                 },
                 {
                     effect_id = 50216,
                     str = [[data\texture\effect\new_aimedbolt\new_aimedbolt_target_end\new_aimedbolt_end.str]],
-                    saturation_percent = 0,
-                    tint = 0x40E0D0,
+                    -- saturation_percent = 0,
+                    -- tint = 0x40E0D0,
                     delay_ms = 667, -- The first animation lasts 40 frames at 60 FPS.
                 },
                 {
@@ -4043,6 +4153,20 @@ return {
                     str = [[data\texture\effect\rhythmshooting\rhythmshooting_shot\rhythmshooting_shot.str]],
                     origin_x = 0, origin_y = -80,
                     end_x = -320, end_y = -80,
+                },
+            },
+        },
+        [50352] = { -- Triple Shuriken projectile.
+            renderer = "directional_str",
+            offset_y = -10,
+            saturation_percent = 0,
+            tint = 0x4080FF,
+            directions = {
+                {
+                    str = [[data\texture\effect\glanzen_spies\glanzen_spies\glanzen_spies.str]],
+                    -- The moving trail reaches x = 498 on its last rendered frame.
+                    origin_x = -19, origin_y = -80,
+                    end_x = 498, end_y = -80,
                 },
             },
         },
@@ -4336,6 +4460,11 @@ return {
         [50340] = { -- STATUS_VENOMIMPRESS.
             str = [[data\texture\effect\serpens\serpens_cast\serpens_cast.str]],
             loop = true,
+        },
+        [50343] = { -- Grimtooth trail segment.
+            str = [[data\texture\effect\servant_phantom\servant_phantom_sub\servant_phantom_sub.str]],
+            bottom_effect = true,
+            bottom_offset_px = 40,
         },
         [50076] = { -- Earth sphere artwork, selected by cast level or status element.
             str = [[data\texture\effect\tetravortex\tetra_ball_03_earth\tetra_03_earth.str]],

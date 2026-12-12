@@ -280,6 +280,8 @@ private:
     u32 m_presentationTint = 0xFFFFFF;
     bool m_presentationGroundPlane = false;
     float m_presentationRotationSpeed = 0.0f;
+    int m_strOrbitCopies = 1;
+    float m_strOrbitRadius = 0.0f;
     int m_strTravelMs = 0;
     int m_strTravelFrames = 0;
     float m_strTravelArcHeight = 0.0f;
@@ -404,7 +406,7 @@ private:
     bool ProcessEZ2STR();
     void SpawnGroundSurface();
     void SpawnSprite();
-    void RenderAniClip(int layerIndex, const KAC_LAYER& layer, const KAC_XFORMDATA& xform, matrix* viewMatrix,
+    void RenderAniClip(const KAC_LAYER& layer, const KAC_XFORMDATA& xform, matrix* viewMatrix, vector3d anchorPos,
         const SkillDirectionalStrVariant* direction = nullptr, float targetX = 0.0f, float targetY = 0.0f);
     void RenderDirectionalStr(matrix* viewMatrix);
     void RenderBodyBurst(const matrix& viewMatrix);

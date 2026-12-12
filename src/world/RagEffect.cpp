@@ -60,6 +60,7 @@ constexpr u32 kRecoverySparkleDurationMs = 500;
 constexpr u32 kRecoverySparkleStaggerMs = 10;
 constexpr u32 kSpriteFlashDurationMs = 240;
 constexpr u32 kGrandCrossDurationMs = 1000;
+constexpr int kRagEffectGrimtoothTrailSegment = 50343;
 // The basic skill-unit packet sends only the center. The server applies
 // Severe Rainstorm within five cells of it, including the outermost cells.
 constexpr float kSevereRainstormHalfWidthInCells = 5.5f;
@@ -4201,7 +4202,7 @@ bool CRagEffect::ProcessEZ2STR()
     return true;
 }
 
-void CRagEffect::RenderAniClip(int layerIndex, const KAC_LAYER& layer, const KAC_XFORMDATA& xform, matrix* viewMatrix,
+void CRagEffect::RenderAniClip(const KAC_LAYER& layer, const KAC_XFORMDATA& xform, matrix* viewMatrix, vector3d anchorPos,
     const SkillDirectionalStrVariant* direction, float targetX, float targetY)
 {
     if (!viewMatrix) {
@@ -4221,7 +4222,6 @@ void CRagEffect::RenderAniClip(int layerIndex, const KAC_LAYER& layer, const KAC
         return;
     }
 
-    vector3d anchorPos = ResolveBasePosition();
     anchorPos.y += m_presentationOffsetY;
     tlvertex3d anchor{};
     if (!ProjectPoint(anchorPos, *viewMatrix, &anchor)) {
@@ -4363,6 +4363,8 @@ void CRagEffect::Init(CRenderObject* master, int effectId, const vector3d& delta
     m_presentationTint = 0xFFFFFF;
     m_presentationGroundPlane = false;
     m_presentationRotationSpeed = 0.0f;
+    m_strOrbitCopies = 1;
+    m_strOrbitRadius = 0.0f;
     m_strTravelMs = 0;
     m_strTravelFrames = 0;
     m_strTravelArcHeight = 0.0f;
@@ -4547,6 +4549,8 @@ void CRagEffect::Init(CRenderObject* master, int effectId, const vector3d& delta
         const int frameCount = GetStrFrameCount();
         if (frameCount > 0 && m_aniClips->nFPS > 0) {
             m_handler = Handler::EzStr;
+            m_strOrbitCopies = presentation->strOrbitCopies;
+            m_strOrbitRadius = presentation->strOrbitRadius;
             m_strTravelMs = presentation->strTravelMs;
             m_strTravelFrames = presentation->strTravelFrames > 0
                 ? (std::min)(frameCount, presentation->strTravelFrames) : frameCount;
@@ -6664,12 +6668,6 @@ void CRagEffect::SpawnGrimTooth()
     }
 
     const vector3d base = ResolveBasePosition();
-    const vector3d totalDelta = {
-        m_targetPos.x - base.x,
-        m_targetPos.y - base.y,
-        m_targetPos.z - base.z,
-    };
-    const float totalDistance = std::sqrt(totalDelta.x * totalDelta.x + totalDelta.z * totalDelta.z);
 
     if (m_stateCnt == 0) {
         TryPlayEffectWaveAt(base, {
@@ -6683,63 +6681,20 @@ void CRagEffect::SpawnGrimTooth()
     }
 
     if ((m_stateCnt % 3) == 0) {
-        const float traveledDistance = std::sqrt(
-            m_grimToothRemaining.x * m_grimToothRemaining.x
-            + m_grimToothRemaining.z * m_grimToothRemaining.z);
+        const float totalDistance = std::hypot(m_targetPos.x - base.x, m_targetPos.z - base.z);
+        const float traveledDistance = std::hypot(m_grimToothRemaining.x, m_grimToothRemaining.z);
         if (traveledDistance >= (std::max)(0.0f, totalDistance - 2.5f)) {
             m_flag = 1;
         }
 
-        CTexture* stoneTexture = ResolveEffectTextureCandidates({
-            "effect\\stone.bmp",
-            "effect\\stone.tga",
-        }, false);
-        if (stoneTexture) {
-            if (CEffectPrim* prim = LaunchEffectPrim(PP_3DQUADHORN, vector3d{})) {
-                prim->m_renderFlag = 0u;
-                prim->m_pattern |= 1;
-                prim->m_duration = 40;
-                prim->m_deltaPos2 = {
-                    m_grimToothRemaining.x,
-                    20.0f + totalDelta.y * (totalDistance > 0.0f ? (traveledDistance / totalDistance) : 0.0f),
-                    m_grimToothRemaining.z,
-                };
-                prim->m_size = static_cast<float>(rand() % 40 + 60) * 0.01f;
-                prim->m_heightSize = 10.0f;
-                prim->m_longitude = static_cast<float>(rand() % 360);
-                prim->m_latitude = static_cast<float>(rand() % 30 + 75);
-                MatrixIdentity(prim->m_matrix);
-                MatrixAppendXRotation(prim->m_matrix, prim->m_latitude * (kPi / 180.0f));
-                MatrixAppendYRotation(prim->m_matrix, prim->m_longitude * (kPi / 180.0f));
-                prim->m_speed = 3.0f;
-                prim->m_accel = prim->m_speed / static_cast<float>(prim->m_duration) * -2.0f;
-                prim->m_alpha = 255.0f;
-                prim->m_maxAlpha = 255.0f;
-                prim->m_fadeOutCnt = prim->m_duration - 10;
-                prim->m_texture.push_back(stoneTexture);
-                prim->m_tintColor = RGB(255, 255, 255);
-                if (m_stateCnt <= 6) {
-                    DbgLog("[Projectile] grimtooth effect123 step=%d base=(%.2f,%.2f,%.2f) travel=(%.2f,%.2f,%.2f) total=(%.2f,%.2f,%.2f)\n",
-                        m_stateCnt,
-                        base.x,
-                        base.y,
-                        base.z,
-                        prim->m_deltaPos2.x,
-                        prim->m_deltaPos2.y,
-                        prim->m_deltaPos2.z,
-                        totalDelta.x,
-                        totalDelta.y,
-                        totalDelta.z);
-                }
-            }
-        }
+        vector3d position = AddVec3(base, m_grimToothRemaining);
+        position.y = ResolveGroundHeight(position);
+        auto segment = std::make_unique<CRagEffect>();
+        segment->InitAtWorldPosition(kRagEffectGrimtoothTrailSegment, position);
+        m_componentEffects.push_back(std::move(segment));
     }
 
-    m_grimToothRemaining = {
-        m_grimToothRemaining.x + m_grimToothStep.x,
-        m_grimToothRemaining.y + m_grimToothStep.y,
-        m_grimToothRemaining.z + m_grimToothStep.z,
-    };
+    m_grimToothRemaining = AddVec3(m_grimToothRemaining, m_grimToothStep);
 }
 
 void CRagEffect::SpawnGrimToothAtk()
@@ -7512,7 +7467,8 @@ u8 CRagEffect::OnProcess()
     }
     if ((m_handler == Handler::GuardSphere || m_handler == Handler::GroundCircle || m_handler == Handler::StealthFieldFog
             || m_handler == Handler::GrandCross
-            || (m_handler == Handler::EzStr && m_presentationRotationSpeed != 0.0f)) && !m_presentationStarted) {
+            || (m_handler == Handler::EzStr && (m_presentationRotationSpeed != 0.0f || m_strOrbitRadius > 0.0f)))
+            && !m_presentationStarted) {
         m_presentationStarted = true;
         m_presentationStartTick = timeGetTime();
     }
@@ -8801,7 +8757,8 @@ void CRagEffect::RenderSoulExchange(const matrix& viewMatrix)
 void CRagEffect::RenderDirectionalStr(matrix* viewMatrix)
 {
     if (!m_presentationStarted || !m_aniClips) return;
-    vector3d start = ResolveBasePosition();
+    const vector3d base = ResolveBasePosition();
+    vector3d start = base;
     vector3d end = m_targetPos;
     if (!m_hasTargetPos) {
         const float angle = ResolveBaseRotation() * (kPi / 180.0f);
@@ -8850,8 +8807,8 @@ void CRagEffect::RenderDirectionalStr(matrix* viewMatrix)
     const auto& direction = directions[static_cast<size_t>(selected)];
     for (int layerIndex = 0; layerIndex < m_aniClips->cLayer && layerIndex < static_cast<int>(m_isLayerDrawn.size()); ++layerIndex) {
         if (m_isLayerDrawn[static_cast<size_t>(layerIndex)]) {
-            RenderAniClip(layerIndex, m_aniClips->aLayer[static_cast<size_t>(layerIndex)],
-                m_actXformData[static_cast<size_t>(layerIndex)], viewMatrix, &direction, dx, dy);
+            RenderAniClip(m_aniClips->aLayer[static_cast<size_t>(layerIndex)],
+                m_actXformData[static_cast<size_t>(layerIndex)], viewMatrix, base, &direction, dx, dy);
         }
     }
 }
@@ -9044,14 +9001,33 @@ void CRagEffect::Render(matrix* viewMatrix)
     }
 
     if ((m_handler == Handler::EzStr || m_handler == Handler::JobLevelUp50) && m_aniClips) {
-        for (int layerIndex = 0; layerIndex < m_aniClips->cLayer && layerIndex < static_cast<int>(m_isLayerDrawn.size()); ++layerIndex) {
-            if (!m_isLayerDrawn[static_cast<size_t>(layerIndex)]) {
-                continue;
+        const vector3d center = ResolveBasePosition();
+        float phase = 0.0f;
+        if (m_strOrbitRadius > 0.0f) {
+            const float frameMs = m_strFrameIntervalMs > 0.0f ? m_strFrameIntervalMs : 1000.0f / m_aniClips->nFPS;
+            const float playbackMs = m_strTravelMs > 0 ? static_cast<float>(m_strTravelMs) : frameMs * GetStrFrameCount();
+            phase = WrapUnit(static_cast<float>(timeGetTime() - m_presentationStartTick) / playbackMs) * (2.0f * kPi);
+        }
+        const int layerCount = (std::min)(m_aniClips->cLayer, static_cast<int>(m_isLayerDrawn.size()));
+        for (int copy = 0; copy < m_strOrbitCopies; ++copy) {
+            vector3d anchor = center;
+            bool behindCaster = false;
+            if (m_strOrbitRadius > 0.0f) {
+                const float angle = phase + (2.0f * kPi) * static_cast<float>(copy) / m_strOrbitCopies;
+                const float dx = std::cos(angle) * m_strOrbitRadius;
+                const float dz = std::sin(angle) * m_strOrbitRadius;
+                anchor.x += dx;
+                anchor.z += dz;
+                behindCaster = dx * viewMatrix->m[0][2] + dz * viewMatrix->m[2][2] > 0.0f;
             }
-            RenderAniClip(layerIndex,
-                m_aniClips->aLayer[static_cast<size_t>(layerIndex)],
-                m_actXformData[static_cast<size_t>(layerIndex)],
-                viewMatrix);
+            const CRenderer::BottomEffectScope orbitDepthScope(g_renderer,
+                behindCaster && !m_presentationBottomEffect, 0.0f);
+            for (int layerIndex = 0; layerIndex < layerCount; ++layerIndex) {
+                if (m_isLayerDrawn[static_cast<size_t>(layerIndex)]) {
+                    RenderAniClip(m_aniClips->aLayer[static_cast<size_t>(layerIndex)],
+                        m_actXformData[static_cast<size_t>(layerIndex)], viewMatrix, anchor);
+                }
+            }
         }
     }
 

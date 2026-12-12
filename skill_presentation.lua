@@ -201,6 +201,13 @@ local function cross_ripper_direction(clock, end_x, end_y)
     }
 end
 
+local chain_reaction_shot_direction = {
+    str = [[data\texture\effect\chain_reaction_shot\chain_reaction_shot\chain_reaction_shot.str]],
+    -- The authored shot travels left from the muzzle smoke.
+    origin_x = -30, origin_y = -60,
+    end_x = -380, end_y = -60,
+}
+
 return {
     version = 1,
     -- Skill IDs here add audio while preserving the skill's existing visuals.
@@ -519,7 +526,7 @@ return {
             source = {
                 {
                     effect_id = 50187,
-                    str = [[data\texture\effect\new_fatal_menace\new_fatal_menace\new_fatal_menace.str]],
+                    str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast_bottom\new_fatal_menace_cast_bottom.str]],
                     saturation_percent = 0,
                     tint = 0x4080FF,
                 },
@@ -3040,17 +3047,22 @@ return {
         [523] = { -- SK_AS_SHURIKEN
             shuriken_projectile = true,
             show_arrow_projectiles = true,
+            target = {
+                {
+                    effect_id = 50361,
+                    str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_bottom\new_fatal_menace_bottom.str]],
+                    bottom_effect = true,
+                    saturation_percent = 0,
+                    tint = 0x4080FF,
+                    delay_ms = 200, -- Match the projectile impact.
+                },
+            },
         },
         [524] = { -- SK_AS_TRIPLE_SHURIKEN
             directional_projectile_effect_id = 50352,
             show_arrow_projectiles = true,
             source = {
-                {
-                    effect_id = 50354,
-                    str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast\new_fatal_menace_cast.str]],
-                    saturation_percent = 0,
-                    tint = 0x4080FF,
-                },
+                { effect_id = 50354 },
             },
             target = {
                 {
@@ -3059,15 +3071,58 @@ return {
                     wav = [[data\wav\effect\tr_roseblossom_rose.wav]],
                     delay_ms = 200, -- Match the first projectile impact.
                 },
+                { effect_id = 50359 },
             },
         },
         [379] = { -- SK_EX_SOULDESTROYER
-            shuriken_projectile = true,
+            directional_projectile_effect_id = 50355,
             show_arrow_projectiles = true,
+            source = {
+                { effect_id = 50354 },
+            },
+            target = {
+                {
+                    effect_id = 50356,
+                    str = [[data\texture\effect\allbloom\allbloom_bomb\allbloom_bomb01.str]],
+                    screen_offset_y_px = -100,
+                    delay_ms = 200, -- Match the projectile impact.
+                },
+                {
+                    effect_id = 50357,
+                    str = [[data\texture\effect\froral_flareroad\froral_flareroad_cast\froral_flareroad_cast.str]],
+                    delay_ms = 200,
+                },
+            },
         },
         [940] = { -- SK_EX_DEATH_BLOSSOM_INIT
-            shuriken_projectile = true,
+            directional_projectile_effect_id = 50358,
             show_arrow_projectiles = true,
+            source = {
+                { effect_id = 50354 },
+            },
+            target = {
+                {
+                    effect_id = 50359,
+                    str = [[data\texture\effect\chain_reaction_shot\chain_reaction_shot_cast\chain_reaction_shot_cast.str]],
+                    start_frame = 30,
+                    saturation_percent = 0,
+                    tint = 0x4080FF,
+                    delay_ms = 200, -- Match the projectile impact.
+                },
+            },
+        },
+        [939] = { -- SK_EX_DEATH_BLOSSOM
+            name = "Death Blossom",
+            source_presentation = false,
+            shuriken_projectile = true,
+            show_arrow_projectiles = false, -- Keep the hit timing for each splash target.
+            target = {
+                {
+                    effect_id = 50360,
+                    str = [[data\texture\effect\roseblossom\roseblossom_rose\roseblossom_rose.str]],
+                    delay_ms = 200,
+                },
+            },
         },
         [2035] = { -- SK_EX_HALLUCINATIONWALK
             name = "Hallucination Walk",
@@ -3218,6 +3273,7 @@ return {
                 {
                     effect_id = 50337,
                     str = [[data\texture\effect\new_potent_venom\new_potent_venom.str]],
+                    wav = [[data\wav\effect\]] .. "g\199\207\191\239\184\181\191\192\186\234\184\184\181\229\182\243\176\237\182\243.wav",
                 },
             },
         },
@@ -4129,7 +4185,7 @@ return {
             tint = 0xA6D0A3,
         },
         [50235] = { -- Shared blue casting effect.
-            str = [[data\texture\effect\new_fatal_menace\new_fatal_menace\new_fatal_menace.str]],
+            str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast_bottom\new_fatal_menace_cast_bottom.str]],
             wav = [[data\wav\effect\ef_beginspell.wav]],
             screen_offset_y_px = 40,
             saturation_percent = 0,
@@ -4170,17 +4226,37 @@ return {
                 },
             },
         },
+        [50354] = { -- Triple Shuriken, Soul Destroyer, and Death Blossom caster effect.
+            str = [[data\texture\effect\new_fatal_menace\new_fatal_menace_cast\new_fatal_menace_cast.str]],
+            saturation_percent = 0,
+            tint = 0x4080FF,
+        },
+        [50355] = { -- Soul Destroyer projectile.
+            renderer = "directional_str",
+            wav = [[data\wav\effect\dk_servant_w_demol.wav]],
+            offset_y = -10,
+            saturation_percent = 0,
+            tint = 0x4080FF,
+            directions = {
+                {
+                    str = [[data\texture\effect\shadow_stab\shadow_stab\shadow_stab.str]],
+                    origin_x = 12, origin_y = -65,
+                    end_x = 145, end_y = -65,
+                },
+            },
+        },
+        [50358] = { -- Death Blossom projectile.
+            renderer = "directional_str",
+            wav = [[data\wav\effect\dk_servant_w_demol.wav]],
+            offset_y = -10,
+            saturation_percent = 0,
+            tint = 0x4080FF,
+            directions = { chain_reaction_shot_direction },
+        },
         [50204] = { -- Paralyzing Dart and Tranquilizing Dart.
             renderer = "directional_str",
             offset_y = -10,
-            directions = {
-                {
-                    str = [[data\texture\effect\chain_reaction_shot\chain_reaction_shot\chain_reaction_shot.str]],
-                    -- The authored shot travels left from the muzzle smoke.
-                    origin_x = -30, origin_y = -60,
-                    end_x = -380, end_y = -60,
-                },
-            },
+            directions = { chain_reaction_shot_direction },
         },
         [50205] = { -- Red caster flash for both darts.
             str = [[data\texture\effect\new_cart_cannon\new_cart_cannon_fire\new_cart_cannon_fire.str]],

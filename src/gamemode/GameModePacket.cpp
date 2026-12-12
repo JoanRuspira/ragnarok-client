@@ -516,6 +516,7 @@ constexpr u16 kSkillIdRollingCutter = 2036;
 constexpr u16 kSkillIdHundredSpear = 2312;
 constexpr u16 kSkillIdGrimtooth = 137;
 constexpr u16 kSkillIdVenomSplasher = 141;
+constexpr u16 kSkillIdEnchantDeadlyPoison = 378;
 constexpr u16 kVenomSplasherSecondaryTargetLevel = 0xFFFF; // The server sends -1 for splash targets.
 constexpr u16 kSkillIdShieldBoomerang = 251;
 constexpr u16 kSkillIdMagicTomahawk = 337;
@@ -4156,9 +4157,10 @@ SkillProjectile ResolveSkillProjectile(const CGameMode& mode, const CGameActor* 
 {
     if (!mode.m_world || !sourceActor) return {};
 
-    // The server reports Death Blossom's area hits under a separate damage skill ID.
-    const u16 presentationId = skillId == kSkillIdDeathBlossomDamage ? kSkillIdDeathBlossomInit : skillId;
-    const SkillPresentation* presentation = FindSkillPresentationEntry(presentationId);
+    const SkillPresentation* presentation = FindSkillPresentationEntry(skillId);
+    if (!presentation && skillId == kSkillIdDeathBlossomDamage) {
+        presentation = FindSkillPresentationEntry(kSkillIdDeathBlossomInit);
+    }
     const bool visible = !presentation || presentation->showArrowProjectiles;
     if (presentation && (presentation->shurikenProjectile || presentation->directionalProjectileEffectId >= 0)) {
         constexpr float kShurikenFlightMs = 200.0f;
@@ -4804,7 +4806,7 @@ void EmitSkillImpactEffect(CGameActor* targetActor, u16 skillId, u32 delayMs)
 
 void EmitSkillImpactEffects(CGameActor* targetActor, u16 skillId, u16 hitCountRaw, bool landedHit = false)
 {
-    if (!targetActor || (skillId == kGreatEchoSkillId && !landedHit)) {
+    if (!targetActor || (!landedHit && (skillId == kGreatEchoSkillId || skillId == kSkillIdDeathBlossomDamage))) {
         return;
     }
     if (const SkillPresentation* presentation = FindSkillPresentationEntry(skillId);
@@ -5901,12 +5903,16 @@ void StartSkillSourceAnimation(CGameActor* actor, const vector3d* targetPos, int
     const SkillPresentation* sourceConfig = presentation ? presentation : FindSkillPresentationEntry(skillId);
     const bool useConfiguredSource = sourceConfig && (presentation || !sourceConfig->sourceEffects.empty());
     CGameActor* effectActor = !useConfiguredSource && packetInfo.useTargetSlot && targetActor ? targetActor : actor;
-    const auto launchSourceEffect = [effectActor, targetPos, skillLevel](int effectId) -> CRagEffect* {
+    const auto launchSourceEffect = [effectActor, targetPos, skillLevel, skillId](int effectId) -> CRagEffect* {
         if (effectId <= 0) {
             return nullptr;
         }
         CRagEffect* effect = effectActor->LaunchEffect(effectId, vector3d{}, 0.0f);
         if (effect) effect->ApplySkillLevelTint(skillLevel);
+        if (effect && skillId == kSkillIdEnchantDeadlyPoison
+            && (effectId == 20 || effectId == kRagEffectEnchantPoison2)) {
+            effect->SuppressPresentationSound();
+        }
         if (effect && targetPos) {
             effect->SendMsg(effect, 14, reinterpret_cast<msgparam_t>(targetPos), 0, 0);
         }
@@ -6558,6 +6564,15 @@ void HandleSkillCastAck(CGameMode& mode, const PacketView& packet)
         if (skillId == kSkillIdStoneCurse) {
             StartSkillSourceAnimation(sourceActor, &targetPos, kDefaultSkillMotionTime, skillId, targetActor);
             EmitSkillImpactEffects(targetActor, skillId, 1);
+        }
+        // The instant cast acknowledgement identifies Death Blossom's selected target.
+        if (skillId == kSkillIdDeathBlossomInit && targetActor) {
+            const SkillProjectile projectile = ResolveSkillProjectile(mode, sourceActor, targetPos, skillId, {});
+            if (projectile.directionalEffectId >= 0) {
+                StartSkillSourceAnimation(sourceActor, &targetPos, kDefaultSkillMotionTime, skillId, targetActor);
+                SpawnScheduledProjectiles(mode, sourceActor, targetPos, targetActor->m_gid, projectile, 1, {});
+                EmitSkillImpactEffects(targetActor, skillId, 1);
+            }
         }
         // Reading Spellbook has no successful-use notification after this acknowledgement.
         if (skillId == kSkillIdBookRead) {

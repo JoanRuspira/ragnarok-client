@@ -7052,7 +7052,7 @@ void CRagEffect::SpawnEnchantPoison()
             static_cast<void*>(m_master));
     }
 
-    if (m_stateCnt == 0) {
+    if (m_stateCnt == 0 && !m_suppressPresentationSound) {
         TryPlayEffectWaveAt(base, {
             "effect\\assasin_enchantpoison.wav",
         });
@@ -7099,7 +7099,9 @@ void CRagEffect::SpawnEnchantPoison2()
             static_cast<void*>(m_master));
     }
 
-    if (m_stateCnt == 0 || m_stateCnt == 5 || m_stateCnt == 11 || m_stateCnt == 18 || m_stateCnt == 26 || m_stateCnt == 40) {
+    if (!m_suppressPresentationSound
+        && (m_stateCnt == 0 || m_stateCnt == 5 || m_stateCnt == 11
+            || m_stateCnt == 18 || m_stateCnt == 26 || m_stateCnt == 40)) {
         TryPlayEffectWaveAt(base, {
             "effect\\assasin_enchantpoison.wav",
         });

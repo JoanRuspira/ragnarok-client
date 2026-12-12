@@ -111,6 +111,7 @@ constexpr float kDefaultMotionDelay = 4.0f;
 constexpr float kDefaultMotionSpeedFactor = 1.0f;
 constexpr float kMinimumMotionDelay = 1.0f / kActDelayUnitMs;
 constexpr float kAttackMotionFactor = 0.0023148148f;
+constexpr int kPcBareHandedAttackAction = 40;
 constexpr int kAttackStateId = kGameActorAttackStateId;
 constexpr int kDeathStateId = kGameActorDeathStateId;
 constexpr int kSecondAttackStateId = 9;
@@ -437,7 +438,7 @@ int ResolvePcAttackAction(const CGameActor& actor)
 {
     const int weaponValue = ResolvePcAttackWeaponValue(actor);
     if (g_session.ResolvePackedWeaponType(actor.m_job, weaponValue) == 0) {
-        return 40; // Bare-handed attack; 80/88 are weapon attack families.
+        return kPcBareHandedAttackAction;
     }
     return g_session.IsSecondAttack(actor.m_job, actor.m_sex, weaponValue) ? 88 : 80;
 }
@@ -6099,8 +6100,7 @@ void CGameActor::SetState(int state) {
         m_motionSpeed = static_cast<float>(kHitReactionDurationMs) / (static_cast<float>(frames) * kActDelayUnitMs);
     }
     if (state == kAttackStateId || state == kSecondAttackStateId) {
-        // Apply the same server timing to players and monsters. Use the ACT
-        // impact marker from the selected direction/weapon, including fast ASPD.
+        // Fit the server attack time to the ACT impact frame for this direction and weapon.
         m_attackMotion = static_cast<float>(GetAttackMotion());
         if (m_modifyFactorOfmotionSpeed2 > 0.0f) {
             CActRes* actRes = ResolveRuntimeActorActRes(this);
@@ -6116,6 +6116,11 @@ void CGameActor::SetState(int state) {
             const float attackTimeMs = m_modifyFactorOfmotionSpeed2 / kAttackMotionFactor;
             m_motionSpeed = (std::max)(kMinimumMotionDelay,
                 attackTimeMs / (timingFrames * kActDelayUnitMs));
+            if (actRes && (attackAction & ~7) == kPcBareHandedAttackAction
+                && m_isPc != 0 && IsDualWeaponPcJob(ResolveDisplayJob(*this))) {
+                // Keep the short Assassin punch from stretching past its authored tempo.
+                m_motionSpeed = (std::min)(m_motionSpeed, actRes->GetDelay(attackAction));
+            }
         }
     }
     if (m_stateId == 0 || m_stateId == 6) {
